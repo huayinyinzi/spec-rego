@@ -45,10 +45,15 @@ function recordLogicImport(path, logic) {
   }
 }
 
+const IMPORT_HEADS = new Set(['data', 'input', 'future', 'rego']);
+
 function parseImport(p, logic) {
   const start = p.expect('import');
   const headTok = p.peek();
   if (headTok.type !== 'ident') p.fail('expected import path');
+  if (!IMPORT_HEADS.has(headTok.value)) {
+    p.fail(`unexpected import path, must begin with one of: {data, future, input, rego}, got: ${headTok.value}`);
+  }
   p.next();
   const base = { kind: 'Ref', text: headTok.text, head: { kind: 'Var', name: headTok.value, text: headTok.text }, path: [] };
   const path = parseRefSuffixes(p, base, headTok, false);
@@ -92,10 +97,10 @@ function classifyRule(ref, args, hasContains) {
 function parseRuleBody(p) {
   if (!p.accept('if')) {
     if (p.at('{')) p.fail('rule body requires "if" keyword in Rego v1');
-    return [];
+    return { body: [], hasBody: false };
   }
-  if (p.accept('{')) return p.parseBody('}');
-  return [p.parseLiteral()];
+  if (p.accept('{')) return { body: p.parseBody('}'), hasBody: true };
+  return { body: [p.parseLiteral()], hasBody: true };
 }
 
 function parseElseChain(p, baseRule, moduleIndex) {
@@ -109,7 +114,7 @@ function parseElseChain(p, baseRule, moduleIndex) {
   } else if (p.accept('=')) {
     value = p.parseTerm(0);
   }
-  const body = parseRuleBody(p);
+  const { body } = parseRuleBody(p);
   const elseRule = {
     kind: baseRule.kind,
     text: p.text(start),
@@ -125,6 +130,22 @@ function parseElseChain(p, baseRule, moduleIndex) {
   };
   elseRule.else = parseElseChain(p, baseRule, moduleIndex);
   return elseRule;
+}
+
+function termHasForbidden(node) {
+  if (!node || typeof node !== 'object') return null;
+  if (node.kind === 'Var') return 'var';
+  if (node.kind === 'Ref') return 'ref';
+  if (node.kind === 'Call') return 'call';
+  const kids = [];
+  if (node.items) kids.push(...node.items);
+  if (node.entries) for (const [k, v] of node.entries) kids.push(k, v);
+  if (node.parts) kids.push(...node.parts.filter((x) => typeof x !== 'string'));
+  for (const kid of kids) {
+    const found = termHasForbidden(kid);
+    if (found !== null) return found;
+  }
+  return null;
 }
 
 function parseDefaultRule(p, start, moduleIndex) {
@@ -145,6 +166,8 @@ function parseDefaultRule(p, start, moduleIndex) {
   if (p.at('if') || p.at('{') || p.at('contains') || p.at('else')) {
     p.fail('default rule cannot have a body, contains, or else');
   }
+  const forbidden = value !== null ? termHasForbidden(value) : null;
+  if (forbidden !== null) p.fail(`illegal default rule (value cannot contain ${forbidden})`);
   return {
     kind: args !== null ? 'function' : 'complete',
     text: p.text(start),
@@ -183,7 +206,17 @@ function parseRule(p, moduleIndex) {
     value = p.parseTerm(0);
   }
   const classified = classifyRule(ref, args, hasContains);
-  const body = parseRuleBody(p);
+  const { body, hasBody } = parseRuleBody(p);
+  if (args === null && !hasContains && value === null && !hasBody) {
+    p.fail('var cannot be used for rule name');
+  }
+  if (p.at('else') && (!hasBody || (classified.kind !== 'complete' && classified.kind !== 'function'))) {
+    p.fail(
+      classified.kind === 'complete' || classified.kind === 'function'
+        ? 'unexpected else keyword'
+        : 'else keyword cannot be used on multi-value rules',
+    );
+  }
   const rule = {
     kind: classified.kind,
     text: p.text(start),

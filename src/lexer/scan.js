@@ -33,7 +33,8 @@ export function scanString(s, nl) {
       s.advance();
       return { type: 'string', value: out.toWellFormed(), text: s.source.slice(start, s.pos), start, end: s.pos, line, col, nl };
     }
-    if (ch.charCodeAt(0) < 0x20) failParse('invalid control character in string');
+    if (ch === '\n') failParse('invalid newline in string');
+    if (ch.charCodeAt(0) < 0x20 && ch !== '\r' && ch !== '\t') failParse('invalid control character in string');
     if (ch === '\\') {
       s.advance();
       out += readEscape(s);

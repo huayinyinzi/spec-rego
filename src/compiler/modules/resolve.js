@@ -3,7 +3,7 @@
 import { catalogueEntry } from '../../core/catalogue.js';
 import { isString } from '../../core/value.js';
 
-function collectBoundNames(node, out) {
+export function collectBoundNames(node, out) {
   if (!node || typeof node !== 'object') return;
   if (node.kind === 'Var') {
     out.add(node.name);
@@ -14,7 +14,7 @@ function collectBoundNames(node, out) {
   }
 }
 
-function collectBodyLocals(body, out) {
+export function collectBodyLocals(body, out) {
   for (const lit of body) {
     if (lit.kind === 'Expr' && lit.term.kind === 'Call' && lit.term.infix === ':=') {
       collectBoundNames(lit.term.args[0], out);
@@ -27,7 +27,7 @@ function collectBodyLocals(body, out) {
   }
 }
 
-function dottedNameOf(ref) {
+export function dottedNameOf(ref) {
   if (ref.kind !== 'Ref' || ref.head.kind !== 'Var') return null;
   const parts = [ref.head.name];
   for (const seg of ref.path) {

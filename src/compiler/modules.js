@@ -2,6 +2,7 @@
 
 import { defineStage } from '../core/registry.js';
 import { compareStrings, isNumber, keyOf } from '../core/value.js';
+import { runChecks } from './modules/checks.js';
 import { resolveBody, resolveRule } from './modules/resolve.js';
 
 /** The tree child map key for a segment value: numbers by exact text, others by canonical value key. */
@@ -102,6 +103,8 @@ function compileModules(program) {
 
   const queryCtx = { tree, lookupNode: treeNodeAt, pkgScalars: [], pkgRules: new Set(), locals: new Set() };
   program.query = resolveBody(program.query, queryCtx);
+
+  runChecks(ordered, tree, program.query);
 }
 
 defineStage('modules', compileModules);

@@ -1,9 +1,9 @@
-// Expression, term, ref, call and body parsing for L003-parser.
+// Expression, term, ref, call and collection parsing for L003-parser.
 
 import { CODES } from '../core/errors.js';
 import { num } from '../core/number.js';
 import { syntaxOf } from '../core/registry.js';
-import { ASSIGN, INFIX, ROOT_DOCUMENTS, UNIFY, tokenKey } from '../core/syntax.js';
+import { INFIX, ROOT_DOCUMENTS, tokenKey } from '../core/syntax.js';
 
 const ROOT_SET = new Set(ROOT_DOCUMENTS);
 
@@ -17,7 +17,7 @@ function asCallFn(node) {
   return null;
 }
 
-function tryCommaIn(p, left) {
+export function tryCommaIn(p, left) {
   if (!p.at(',')) return left;
   const infixIn = syntaxOf('infix', 'in');
   if (infixIn === undefined) return left;
@@ -115,54 +115,64 @@ function parseIdentOperand(p, tok) {
   return parseRefSuffixes(p, base, tok, true);
 }
 
-function parseParenOperand(p) {
+function parseParenOperand(p, tok) {
   p.next();
   const inner = tryCommaIn(p, parseTermImpl(p, 0));
   p.expect(')');
-  if (p.adjacent() && (p.at('.') || p.at('[') || p.at('('))) p.fail('cannot index or call parenthesized expression');
-  return inner;
+  if (!(p.adjacent() && (p.at('.') || p.at('[') || p.at('(')))) return inner;
+  if (inner.kind === 'Var') return parseRefSuffixes(p, inner, tok, true);
+  p.fail('cannot index or call parenthesized expression');
 }
 
-function validateTail(p, close, isObj) {
-  while (!p.accept(close)) {
-    p.expect(',');
-    if (p.accept(close)) return;
-    parseTermImpl(p, 0);
-    if (isObj) {
+function comprehension(p, kind, first, tok) {
+  const fn = syntaxOf('comprehension', kind);
+  if (fn === undefined) p.fail('comprehensions are not supported here');
+  return fn(p, first, tok);
+}
+
+function parseArrayTerm(p, tok) {
+  p.next();
+  if (p.accept(']')) return { kind: 'ArrayTerm', text: p.text(tok), items: [] };
+  const first = parseTermImpl(p, 0);
+  if (p.accept('|')) return comprehension(p, 'array', first, tok);
+  const items = [first];
+  while (p.accept(',')) {
+    if (p.accept(']')) return { kind: 'ArrayTerm', text: p.text(tok), items };
+    items.push(parseTermImpl(p, 0));
+  }
+  p.expect(']');
+  return { kind: 'ArrayTerm', text: p.text(tok), items };
+}
+
+function parseBraceTerm(p, tok) {
+  p.next();
+  if (p.accept('}')) return { kind: 'ObjectTerm', text: p.text(tok), entries: [] };
+  const first = parseTermImpl(p, 0);
+  if (p.accept(':')) {
+    const firstValue = parseTermImpl(p, 0);
+    if (p.accept('|')) return comprehension(p, 'object', [first, firstValue], tok);
+    const entries = [[first, firstValue]];
+    while (p.accept(',')) {
+      if (p.accept('}')) return { kind: 'ObjectTerm', text: p.text(tok), entries };
+      const k = parseTermImpl(p, 0);
       p.expect(':');
-      parseTermImpl(p, 0);
+      entries.push([k, parseTermImpl(p, 0)]);
     }
+    p.expect('}');
+    return { kind: 'ObjectTerm', text: p.text(tok), entries };
   }
+  if (p.accept('|')) return comprehension(p, 'set', first, tok);
+  const items = [first];
+  while (p.accept(',')) {
+    if (p.accept('}')) return { kind: 'SetTerm', text: p.text(tok), items };
+    items.push(parseTermImpl(p, 0));
+  }
+  p.expect('}');
+  return { kind: 'SetTerm', text: p.text(tok), items };
 }
 
-function validateArray(p) {
-  p.next();
-  if (p.accept(']')) return;
-  p.accept(',');
-  if (p.accept(']')) return;
-  const mark = p.mark();
-  parseTermImpl(p, 40);
-  if (p.accept('|')) return parseBodyImpl(p, ']');
-  p.reset(mark);
-  parseTermImpl(p, 0);
-  validateTail(p, ']', false);
-}
-
-function validateBrace(p) {
-  p.next();
-  if (p.accept('}')) return;
-  const mark = p.mark();
-  parseTermImpl(p, 40);
-  const isObj = p.accept(':') !== null;
-  if (isObj) parseTermImpl(p, 40);
-  if (p.accept('|')) return parseBodyImpl(p, '}');
-  p.reset(mark);
-  parseTermImpl(p, 0);
-  if (isObj) {
-    p.expect(':');
-    parseTermImpl(p, 0);
-  }
-  validateTail(p, '}', isObj);
+function parseCollection(p, tok) {
+  return tok.value === '[' ? parseArrayTerm(p, tok) : parseBraceTerm(p, tok);
 }
 
 function invokeTermSyntax(p, tok, termFn) {
@@ -172,26 +182,23 @@ function invokeTermSyntax(p, tok, termFn) {
   } catch (err) {
     if (err?.code !== CODES.notImplemented || (tok.value !== '[' && tok.value !== '{')) throw err;
     p.reset(mark);
-    p.validating += 1;
-    try {
-      if (tok.value === '[') validateArray(p);
-      else validateBrace(p);
-    } finally {
-      p.validating -= 1;
-    }
-    if (p.validating > 0) return { kind: 'Scalar', value: null, text: p.text(tok) };
-    throw err;
+    return parseCollection(p, tok);
   }
+}
+
+function isScalarToken(tok) {
+  return tok.type === 'number' || tok.type === 'string'
+    || (tok.type === 'keyword' && (tok.value === 'true' || tok.value === 'false' || tok.value === 'null'));
 }
 
 function parseOperand(p) {
   const tok = p.peek();
-  if (tok.type === 'number' || tok.type === 'string') return parseScalar(p, tok);
-  if (tok.type === 'keyword' && (tok.value === 'true' || tok.value === 'false' || tok.value === 'null')) {
-    return parseScalar(p, tok);
+  if (isScalarToken(tok)) return parseScalar(p, tok);
+  if (tok.type === 'keyword' && tok.value === 'contains' && p.peek(1).value === '(' && p.peek(1).start === tok.end) {
+    return parseIdentOperand(p, { ...tok, type: 'ident' });
   }
   if (tok.type === 'punct' && tok.value === '-') return parseUnaryMinus(p, tok);
-  if (tok.type === 'punct' && tok.value === '(') return parseParenOperand(p);
+  if (tok.type === 'punct' && tok.value === '(') return parseParenOperand(p, tok);
   if (tok.type === 'ident' || (tok.type === 'keyword' && p.peek(1).value === '.' && p.peek(1).start === tok.end)) {
     return parseIdentOperand(p, tok);
   }
@@ -226,74 +233,4 @@ export function parseTermImpl(p, minPower = 0) {
     };
   }
   return left;
-}
-
-function parseWithTarget(p) {
-  const start = p.peek();
-  if (start.type !== 'ident' && !(start.type === 'keyword' && p.peek(1).value === '.')) {
-    p.fail('expected ref after "with"');
-  }
-  p.next();
-  const base = { kind: 'Ref', text: start.text, head: { kind: 'Var', name: start.value, text: start.text }, path: [] };
-  return parseRefSuffixes(p, base, start, false);
-}
-
-function parseWithModifiers(p) {
-  const mods = [];
-  while (p.accept('with')) {
-    const target = parseWithTarget(p);
-    p.expect('as');
-    const value = parseTermImpl(p, 0);
-    mods.push({ target, value });
-  }
-  return mods;
-}
-
-export function parseLiteralImpl(p) {
-  const start = p.peek();
-  const key = tokenKey(start);
-  const litFn = syntaxOf('literal', key);
-  let lit;
-  if (litFn !== undefined) {
-    lit = litFn(p, p.next());
-  } else {
-    let term = tryCommaIn(p, parseTermImpl(p, 0));
-    if (p.at('=') || p.at(':=')) {
-      const op = p.next();
-      const right = parseTermImpl(p, 0);
-      const fnName = op.value === ':=' ? ASSIGN : UNIFY;
-      term = { kind: 'Call', text: p.text(start), fn: makeBuiltinRef(fnName), args: [term, right], target: null, infix: op.value };
-    }
-    lit = { kind: 'Expr', text: p.text(start), term, negated: false, with: [] };
-  }
-  const mods = parseWithModifiers(p);
-  if (mods.length > 0) {
-    lit = { ...lit, with: [...lit.with, ...mods], text: p.text(start) };
-  }
-  const next = p.peek();
-  if (next.type === 'ident' && p.logic.has(next.value)) {
-    const logicFn = syntaxOf('logic', next.value);
-    if (logicFn !== undefined) return logicFn(p, lit, p.next());
-  }
-  return lit;
-}
-
-export function parseBodyImpl(p, close) {
-  const literals = [];
-  if (p.at(close)) {
-    if (close === 'eof') p.fail('empty query');
-    p.expect(close);
-    return literals;
-  }
-  for (;;) {
-    literals.push(parseLiteralImpl(p));
-    if (p.at(close)) break;
-    if (p.accept(';')) {
-      if (p.at(close)) p.fail('unexpected trailing semicolon');
-    } else if (!p.peek().nl && close !== 'eof') {
-      p.fail('expected ";" or newline between expressions');
-    }
-  }
-  p.expect(close);
-  return literals;
 }

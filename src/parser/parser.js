@@ -3,7 +3,8 @@
 import { CODES, regoError } from '../core/errors.js';
 import { tokenKey } from '../core/syntax.js';
 import { tokenize } from '../lexer/lexer.js';
-import { parseBodyImpl, parseLiteralImpl, parseRefSuffixes, parseTermImpl } from './expr.js';
+import { parseBodyImpl, parseLiteralImpl } from './body.js';
+import { parseRefSuffixes, parseTermImpl } from './expr.js';
 import { parseModuleImpl } from './module.js';
 
 class Parser {

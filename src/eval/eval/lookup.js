@@ -3,8 +3,8 @@
 import { writtenKey } from '../../compiler/modules.js';
 import { evaluate } from '../../core/eval.js';
 import { isInteger, num, toBigInt } from '../../core/number.js';
-import { hookOf, ruleOf } from '../../core/registry.js';
 import { isArray, isNumber, isObject, isSet, isString } from '../../core/value.js';
+import { extentOf, mergeDocs, objectRuleLookup, ruleSetValue } from './rules.js';
 
 const NO_EXP = /[eE]/;
 const BASE_INT_STR = /^([+-]?)(?:([0-9]+)(?:\.0*)?|\.0+)$/;
@@ -85,13 +85,11 @@ export function* walkWithStep(val, path, idx, env, stepFn) {
 }
 
 function evalRuleValue(rs, ctx) {
-  const ev = ruleOf(rs.kind);
-  return typeof ev === 'function' ? ev(rs, ctx) : ev.value(rs, ctx);
+  return ruleSetValue(rs, ctx);
 }
 
 function evalObjectLookup(rs, key, ctx) {
-  const ev = ruleOf('object');
-  return typeof ev === 'function' ? ev(rs, key, ctx) : ev.lookup(rs, key, ctx);
+  return objectRuleLookup(rs, key, ctx);
 }
 
 function* walkRuleNode(node, base, path, idx, env) {
@@ -117,6 +115,11 @@ function* walkRuleNode(node, base, path, idx, env) {
 }
 
 export function* walkData(path, idx, node, base, env) {
+  if (node !== undefined && idx === path.length && node.rules === null) {
+    const doc = base !== undefined ? mergeDocs(base, node, env.ctx) : extentOf(node, env.ctx);
+    yield [doc, env];
+    return;
+  }
   const hasVirtual = node !== undefined && (node.rules !== null || node.children.size > 0);
   if (!hasVirtual) {
     yield* walkWithStep(base, path, idx, env, baseStep);
@@ -129,7 +132,7 @@ export function* walkData(path, idx, node, base, env) {
   const atEnd = idx === path.length;
   const unboundNext = !atEnd && path[idx].kind === 'Var' && !env.isBound(path[idx].name);
   if (atEnd || unboundNext) {
-    const doc = base !== undefined ? hookOf('merge')(base, node, env.ctx) : hookOf('extent')(node, env.ctx);
+    const doc = base !== undefined ? mergeDocs(base, node, env.ctx) : extentOf(node, env.ctx);
     if (doc !== undefined) yield* walkWithStep(doc, path, idx, env, valueStep);
     return;
   }
@@ -175,8 +178,7 @@ export function dataAtGround(path, env) {
     node = node.children.get(writtenKey(path[i]));
     base = base !== undefined ? baseStep(base, path[i]) : undefined;
   }
-  const hasVirtual = node !== undefined && (node.rules !== null || node.children.size > 0);
-  if (!hasVirtual) return base;
+  if (node === undefined) return base;
   if (node.rules !== null) return evalRuleValue(node.rules, env.ctx);
-  return base !== undefined ? hookOf('merge')(base, node, env.ctx) : hookOf('extent')(node, env.ctx);
+  return base !== undefined ? mergeDocs(base, node, env.ctx) : extentOf(node, env.ctx);
 }

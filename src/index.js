@@ -2,6 +2,7 @@
 
 import './modules.js';
 import { runQuery } from './api/query.js';
+import { checkBaseConflicts } from './compiler/modules/base.js';
 import { compileProgram } from './core/compile.js';
 import { Context, Env } from './core/env.js';
 import { CODES, regoError } from './core/errors.js';
@@ -24,7 +25,9 @@ export function rego({ modules = [], data, input, query, strict = false } = {}) 
   const parsedModules = modules.map((src, i) => parseModule(src, i));
   const parsedQuery = parseQuery(query);
   const program = compileProgram(parsedModules, parsedQuery);
+  if (parsedQuery.length === 0) throw regoError(CODES.compile, 'empty query cannot be compiled');
   const baseData = parseData(data);
+  checkBaseConflicts(parsedModules, baseData);
   const inputVal = input === undefined ? undefined : parseJSON(input);
   const ctx = new Context({ program, data: baseData, input: inputVal, strict: strict === true });
   const rows = runQuery(program.query, Env.of(ctx));

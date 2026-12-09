@@ -102,6 +102,7 @@ function nextToken(s, nl) {
 export function tokenize(text) {
   if (typeof text !== 'string') throw regoError(CODES.parse, 'source must be a string');
   const s = new Scanner(text);
+  if (s.peek() === '\uFEFF') s.advance();
   const tokens = [];
   const comments = [];
   let hasToken = false;
