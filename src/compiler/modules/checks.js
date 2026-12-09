@@ -4,6 +4,7 @@
 // failing family stops the compile.
 
 import { CODES, RegoError } from '../../core/errors.js';
+import { refPathText } from '../../core/text.js';
 import { isNumber, keyOf } from '../../core/value.js';
 import { checkCalls, checkRefs } from './calls.js';
 
@@ -21,7 +22,7 @@ function nodeAt(tree, path) {
 }
 
 function dotted(path) {
-  return `data${path.map((seg) => `.${isNumber(seg) ? seg.text : String(seg)}`).join('')}`;
+  return refPathText(path);
 }
 
 function walkTerm(node, visit) {

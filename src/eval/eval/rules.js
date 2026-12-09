@@ -7,13 +7,13 @@
 import { Env } from '../../core/env.js';
 import { CODES, notImplemented, regoError } from '../../core/errors.js';
 import { evalBody, evaluate } from '../../core/eval.js';
-import { textOfCapped } from '../../core/text.js';
-import { equal, isNumber, isObject, keyOf, objectOf } from '../../core/value.js';
+import { refPathText, textOfCapped } from '../../core/text.js';
+import { equal, isObject, keyOf, objectOf } from '../../core/value.js';
 
 const REFUSAL = { set: 'L009-partial-set', object: 'L010-partial-object', ref: 'L018-ref-heads' };
 
 function formatPath(path) {
-  return `data${path.map((seg) => `.${isNumber(seg) ? seg.text : String(seg)}`).join('')}`;
+  return refPathText(path);
 }
 
 function refuseCompleteForm(rule) {
@@ -124,6 +124,7 @@ function mergeValues(base, ext) {
     }
     return objectOf([...byKey.values()]);
   }
+  if (isObject(ext) && ext.size === 0) return base;
   return ext;
 }
 

@@ -5,6 +5,7 @@
 
 import { InternalError } from './errors.js';
 import { RegoNumber } from './number.js';
+import { KEYWORDS } from './syntax.js';
 import { RegoObject, RegoSet } from './value.js';
 
 const SHORT_ESCAPES = { 7: '\\a', 8: '\\b', 9: '\\t', 10: '\\n', 11: '\\v', 12: '\\f', 13: '\\r', 34: '\\"', 92: '\\\\' };
@@ -103,4 +104,15 @@ export function textOfCapped(v, cap) {
   const { text, runes } = writeText(v, cap);
   if (runes <= cap) return text;
   return `${[...text].slice(0, cap).join('')}...`;
+}
+
+const IDENT_SEG = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const KEYWORD_SET = new Set(KEYWORDS);
+
+/**
+ * The text of a data path as OPA's ast.Ref String() writes it: a string segment that is a plain
+ * identifier and not a keyword is dotted, every other segment is bracketed with its value text.
+ */
+export function refPathText(path) {
+  return `data${path.map((seg) => (typeof seg === 'string' && IDENT_SEG.test(seg) && !KEYWORD_SET.has(seg) ? `.${seg}` : `[${textOf(seg)}]`)).join('')}`;
 }

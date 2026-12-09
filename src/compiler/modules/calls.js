@@ -4,6 +4,7 @@
 import { catalogueEntry } from '../../core/catalogue.js';
 import { CODES } from '../../core/errors.js';
 import { specialOf } from '../../core/registry.js';
+import { refPathText } from '../../core/text.js';
 import { isNumber, keyOf, typeName } from '../../core/value.js';
 import { collectBodyLocals, collectBoundNames, dottedNameOf } from './resolve.js';
 
@@ -16,9 +17,7 @@ function nodeAtPath(tree, path) {
 }
 
 function dottedPath(path) {
-  let out = 'data';
-  for (const seg of path) out += `.${isNumber(seg) ? seg.text : String(seg)}`;
-  return out;
+  return refPathText(path);
 }
 
 // ---- calls: undefined functions, arity, argument kinds ----
