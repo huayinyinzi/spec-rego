@@ -86,7 +86,7 @@ function* evalQuerySteps(query, idx, env, acc) {
 }
 
 function buildBindings(env, queryVars) {
-  const bindings = {};
+  const bindings = Object.create(null);
   let count = 0;
   for (const name of env.names()) {
     if (queryVars.has(name)) {
