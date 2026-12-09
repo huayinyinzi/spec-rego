@@ -45,11 +45,8 @@ class Reader {
     return true;
   }
 
-  value() {
-    this.skip();
+  scalar() {
     const ch = this.text[this.i];
-    if (ch === '{') return this.object();
-    if (ch === '[') return this.array();
     if (ch === '"') return this.string();
     if (ch === '-' || (ch >= '0' && ch <= '9')) return this.number();
     for (const [word, v] of LITERALS) {
@@ -59,6 +56,67 @@ class Reader {
       }
     }
     return this.fail('a value');
+  }
+
+  readObjectKey(frame) {
+    this.skip();
+    if (this.text[this.i] !== '"') this.fail('a key');
+    frame.key = this.string();
+    if (!this.eat(':')) this.fail("':'");
+  }
+
+  closeContainers(stack, initial) {
+    let val = initial;
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      if (top.kind === 'a') {
+        top.items.push(val);
+        if (this.eat(',')) return null;
+        if (!this.eat(']')) this.fail("',' or ']'");
+        val = arrayOf(top.items);
+      } else {
+        top.pairs.push([top.key, val]);
+        if (this.eat(',')) {
+          this.readObjectKey(top);
+          return null;
+        }
+        if (!this.eat('}')) this.fail("',' or '}'");
+        val = objectOf(top.pairs);
+      }
+      stack.pop();
+    }
+    return val;
+  }
+
+  value() {
+    const stack = [];
+    for (;;) {
+      this.skip();
+      const ch = this.text[this.i];
+      let val;
+      if (ch === '[') {
+        this.i += 1;
+        if (!this.eat(']')) {
+          stack.push({ kind: 'a', items: [] });
+          continue;
+        }
+        val = arrayOf([]);
+      } else if (ch === '{') {
+        this.i += 1;
+        if (!this.eat('}')) {
+          const frame = { kind: 'o', pairs: [], key: '' };
+          this.readObjectKey(frame);
+          stack.push(frame);
+          continue;
+        }
+        val = objectOf([]);
+      } else {
+        val = this.scalar();
+      }
+      if (stack.length === 0) return val;
+      const done = this.closeContainers(stack, val);
+      if (done !== null) return done;
+    }
   }
 
   number() {
@@ -102,31 +160,6 @@ class Reader {
     out += this.text.slice(start, this.i);
     this.i++;
     return out.toWellFormed();
-  }
-
-  array() {
-    this.i++;
-    const items = [];
-    if (this.eat(']')) return arrayOf(items);
-    do items.push(this.value());
-    while (this.eat(','));
-    if (!this.eat(']')) this.fail("',' or ']'");
-    return arrayOf(items);
-  }
-
-  object() {
-    this.i++;
-    const pairs = [];
-    if (this.eat('}')) return objectOf(pairs);
-    do {
-      this.skip();
-      if (this.text[this.i] !== '"') this.fail('a key');
-      const key = this.string();
-      if (!this.eat(':')) this.fail("':'");
-      pairs.push([key, this.value()]);
-    } while (this.eat(','));
-    if (!this.eat('}')) this.fail("',' or '}'");
-    return objectOf(pairs);
   }
 }
 

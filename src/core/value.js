@@ -136,25 +136,61 @@ export function holds(v) {
   return v !== false;
 }
 
-function compositeKey(v) {
-  if (Array.isArray(v)) return `a[${v.map(keyOf).join(',')}]`;
-  if (v instanceof RegoObject) return `o{${v.entries().map(([k, x]) => `${keyOf(k)}:${keyOf(x)}`).join(',')}}`;
-  if (v instanceof RegoSet) return `S{${v.values().map(keyOf).join(',')}}`;
-  throw new InternalError(`not a Rego value: ${String(v)}`);
-}
-
-/** The canonical key of `v`'s value: two values share it exactly when compare() says they are equal. */
-export function keyOf(v) {
+function scalarKey(v) {
   if (v === null) return 'z';
   if (v === true) return 't';
   if (v === false) return 'f';
   if (typeof v === 'string') return `s${JSON.stringify(v)}`;
   if (v instanceof RegoNumber) return `n${numberKey(v)}`;
-  const cached = keys.get(v);
-  if (cached !== undefined) return cached;
-  const k = compositeKey(v);
-  keys.set(v, k);
-  return k;
+  return null;
+}
+
+function cachedKey(v) {
+  const s = scalarKey(v);
+  return s !== null ? s : keys.get(v);
+}
+
+function pushKeyChildren(stack, v) {
+  if (Array.isArray(v)) {
+    for (const x of v) {
+      if (cachedKey(x) === undefined) stack.push({ v: x, done: false });
+    }
+  } else if (v instanceof RegoObject) {
+    for (const [k, x] of v.entries()) {
+      if (cachedKey(k) === undefined) stack.push({ v: k, done: false });
+      if (cachedKey(x) === undefined) stack.push({ v: x, done: false });
+    }
+  } else if (v instanceof RegoSet) {
+    for (const x of v.values()) {
+      if (cachedKey(x) === undefined) stack.push({ v: x, done: false });
+    }
+  } else {
+    throw new InternalError(`not a Rego value: ${String(v)}`);
+  }
+}
+
+function buildCompositeKey(v) {
+  if (Array.isArray(v)) return `a[${v.map(cachedKey).join(',')}]`;
+  if (v instanceof RegoObject) return `o{${v.entries().map(([k, x]) => `${cachedKey(k)}:${cachedKey(x)}`).join(',')}}`;
+  return `S{${v.values().map(cachedKey).join(',')}}`;
+}
+
+/** The canonical key of `v`'s value: two values share it exactly when compare() says they are equal. */
+export function keyOf(v) {
+  const quick = cachedKey(v);
+  if (quick !== undefined) return quick;
+  const stack = [{ v, done: false }];
+  while (stack.length > 0) {
+    const frame = stack.pop();
+    if (keys.has(frame.v)) continue;
+    if (frame.done) {
+      keys.set(frame.v, buildCompositeKey(frame.v));
+    } else {
+      stack.push({ v: frame.v, done: true });
+      pushKeyChildren(stack, frame.v);
+    }
+  }
+  return keys.get(v);
 }
 
 // A UTF-16 code unit mapped so that comparing mapped units orders strings by code point, as Go compares UTF-8 bytes.
@@ -175,52 +211,50 @@ export function compareStrings(a, b) {
   return Math.sign(a.length - b.length);
 }
 
-function compareSequences(a, b) {
+function pushSeqCompare(stack, a, b) {
   const len = Math.min(a.length, b.length);
-  for (let i = 0; i < len; i++) {
-    const c = compare(a[i], b[i]);
-    if (c !== 0) return c;
-  }
-  return Math.sign(a.length - b.length);
+  if (a.length !== b.length) stack.push({ cmp: Math.sign(a.length - b.length) });
+  for (let i = len - 1; i >= 0; i -= 1) stack.push([a[i], b[i]]);
 }
 
-function compareObjects(a, b) {
+function pushObjCompare(stack, a, b) {
   const x = a.entries();
   const y = b.entries();
   const len = Math.min(x.length, y.length);
-  for (let i = 0; i < len; i++) {
-    const c = compare(x[i][0], y[i][0]) || compare(x[i][1], y[i][1]);
-    if (c !== 0) return c;
+  if (x.length !== y.length) stack.push({ cmp: Math.sign(x.length - y.length) });
+  for (let i = len - 1; i >= 0; i -= 1) {
+    stack.push([x[i][1], y[i][1]], [x[i][0], y[i][0]]);
   }
-  return Math.sign(x.length - y.length);
 }
 
-function compareSameType(type, a, b) {
-  switch (type) {
-    case 'null':
-      return 0;
-    case 'boolean':
-      return a === b ? 0 : a ? 1 : -1;
-    case 'number':
-      return compareNumbers(a, b);
-    case 'string':
-      return compareStrings(a, b);
-    case 'array':
-      return compareSequences(a, b);
-    case 'object':
-      return compareObjects(a, b);
-    default:
-      return compareSequences(a.values(), b.values());
-  }
+function compareScalar(type, a, b) {
+  if (type === 'null') return 0;
+  if (type === 'boolean') return a === b ? 0 : a ? 1 : -1;
+  if (type === 'number') return compareNumbers(a, b);
+  return compareStrings(a, b);
 }
 
 /** OPA's total order of values: -1, 0 or 1. */
 export function compare(a, b) {
   if (a === b) return 0;
-  const ta = typeName(a);
-  const tb = typeName(b);
-  if (ta !== tb) return TYPE_ORDER[ta] < TYPE_ORDER[tb] ? -1 : 1;
-  return compareSameType(ta, a, b);
+  const stack = [[a, b]];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (!Array.isArray(item)) return item.cmp;
+    const [x, y] = item;
+    if (x === y) continue;
+    const tx = typeName(x);
+    const ty = typeName(y);
+    if (tx !== ty) return TYPE_ORDER[tx] < TYPE_ORDER[ty] ? -1 : 1;
+    if (tx === 'array') pushSeqCompare(stack, x, y);
+    else if (tx === 'set') pushSeqCompare(stack, x.values(), y.values());
+    else if (tx === 'object') pushObjCompare(stack, x, y);
+    else {
+      const c = compareScalar(tx, x, y);
+      if (c !== 0) return c;
+    }
+  }
+  return 0;
 }
 
 /** Whether `a` and `b` are the same value. */
