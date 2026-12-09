@@ -7,7 +7,7 @@
 import { Env } from '../../core/env.js';
 import { CODES, notImplemented, regoError } from '../../core/errors.js';
 import { evalBody, evaluate } from '../../core/eval.js';
-import { textOf } from '../../core/text.js';
+import { textOfCapped } from '../../core/text.js';
 import { equal, isNumber, isObject, keyOf, objectOf } from '../../core/value.js';
 
 const REFUSAL = { set: 'L009-partial-set', object: 'L010-partial-object', ref: 'L018-ref-heads' };
@@ -42,7 +42,7 @@ function evalComplete(rs, ctx) {
   }
   if (differing.length > 0) {
     const lines = [first, ...differing]
-      .map(({ value, rule }) => `  ${textOf(value)} at module-${rule.module}.rego:${rule.line}`)
+      .map(({ value, rule }) => `  ${textOfCapped(value, 80)} at module-${rule.module}.rego:${rule.line}`)
       .join('\n');
     throw regoError(CODES.evalConflict, `rule ${formatPath(rs.path)} produced conflicting values:\n${lines}`);
   }
