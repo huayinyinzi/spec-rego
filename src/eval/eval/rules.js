@@ -49,27 +49,54 @@ function evalComplete(rs, ctx) {
   return first.value;
 }
 
-/** The value of the rule set `rs` under `ctx`, or undefined; cached on the context, as OPA computes it once. */
+/** A demand for another rule set's value, thrown to the trampoline in ruleSetValue. */
+class NeedValue {
+  constructor(rs) {
+    this.rs = rs;
+  }
+}
+
+function evalRuleSet(rs, ctx) {
+  if (rs.kind === 'function') notImplemented('L011-functions');
+  if (rs.kind !== 'complete') notImplemented(REFUSAL[rs.kind] ?? 'L007-complete');
+  for (const rule of rs.rules) refuseCompleteForm(rule);
+  return evalComplete(rs, ctx);
+}
+
+/**
+ * The value of the rule set `rs` under `ctx`, or undefined; cached on the context, as OPA computes it once.
+ * Rule sets that depend on other rule sets (a value or a body reading another rule) are resolved on an
+ * explicit stack: a nested request for an uncached set throws NeedValue, the loop below computes that set
+ * first and then restarts the requester, so a dependency chain of any length resolves without growing the
+ * call stack. A demand for a set already on the stack is the recursion error, as a re-entrant call was.
+ */
 export function ruleSetValue(rs, ctx) {
   if (ctx.cache.has(rs)) return ctx.cache.get(rs);
-  let value;
-  if (rs.kind === 'function') {
-    notImplemented('L011-functions');
-  } else if (rs.kind !== 'complete') {
-    notImplemented(REFUSAL[rs.kind] ?? 'L007-complete');
-  } else {
-    for (const rule of rs.rules) refuseCompleteForm(rule);
-    const active = (ctx.activeRules ??= new Set());
-    if (active.has(rs)) throw regoError(CODES.recursion, `rule ${formatPath(rs.path)} is recursive`);
-    active.add(rs);
-    try {
-      value = evalComplete(rs, ctx);
-    } finally {
-      active.delete(rs);
+  if (ctx.resolving) throw new NeedValue(rs);
+  ctx.resolving = true;
+  const stack = [rs];
+  try {
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      if (ctx.cache.has(top)) {
+        stack.pop();
+        continue;
+      }
+      try {
+        ctx.cache.set(top, evalRuleSet(top, ctx));
+        stack.pop();
+      } catch (err) {
+        if (!(err instanceof NeedValue)) throw err;
+        if (stack.includes(err.rs)) {
+          throw regoError(CODES.recursion, `rule ${formatPath(err.rs.path)} is recursive`);
+        }
+        stack.push(err.rs);
+      }
     }
+  } finally {
+    ctx.resolving = false;
   }
-  ctx.cache.set(rs, value);
-  return value;
+  return ctx.cache.get(rs);
 }
 
 /** The value of the object rule set `rs` at the one ground `key`, or undefined (DESIGN.md "Rules and documents"). */

@@ -163,21 +163,28 @@ function findCycle(start, edgesOf) {
   const path = [start];
   const onPath = new Set([start]);
   const safe = new Set();
-  const dfs = (node) => {
-    for (const target of edgesOf.get(node) ?? []) {
-      if (target === start) return [...path, start];
-      if (onPath.has(target) || safe.has(target)) continue;
-      path.push(target);
-      onPath.add(target);
-      const found = dfs(target);
-      if (found !== null) return found;
-      path.pop();
-      onPath.delete(target);
+  const frames = [{ node: start, idx: 0 }];
+  while (frames.length > 0) {
+    const frame = frames[frames.length - 1];
+    const edges = edgesOf.get(frame.node) ?? [];
+    if (frame.idx >= edges.length) {
+      frames.pop();
+      safe.add(frame.node);
+      if (frame.node !== start) {
+        path.pop();
+        onPath.delete(frame.node);
+      }
+      continue;
     }
-    safe.add(node);
-    return null;
-  };
-  return dfs(start);
+    const target = edges[frame.idx];
+    frame.idx += 1;
+    if (target === start) return [...path, start];
+    if (onPath.has(target) || safe.has(target)) continue;
+    path.push(target);
+    onPath.add(target);
+    frames.push({ node: target, idx: 0 });
+  }
+  return null;
 }
 
 function checkRecursion(ordered, tree, errors) {
