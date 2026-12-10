@@ -180,6 +180,7 @@ function parseDefaultRule(p, start, moduleIndex) {
     body: [],
     else: null,
     module: moduleIndex,
+    line: start.line,
   };
 }
 

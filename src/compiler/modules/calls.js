@@ -5,12 +5,9 @@ import { catalogueEntry } from '../../core/catalogue.js';
 import { CODES } from '../../core/errors.js';
 import { specialOf } from '../../core/registry.js';
 import { refPathText } from '../../core/text.js';
-import { isNumber, keyOf, typeName } from '../../core/value.js';
+import { typeName } from '../../core/value.js';
 import { collectBodyLocals, collectBoundNames, dottedNameOf } from './resolve.js';
-
-function segKey(v) {
-  return isNumber(v) ? `n:${v.text}` : keyOf(v);
-}
+import { patternVars, segKey } from './safety.js';
 
 function nodeAtPath(tree, path) {
   return path.reduce((node, seg) => node?.children.get(segKey(seg)), tree);
@@ -63,14 +60,17 @@ function evidenceKind(term, tree) {
   return null;
 }
 
-function checkBuiltinCall(node, tree, errors) {
+function checkBuiltinCall(node, tree, errors, phase, allowOut) {
   const { target } = node;
   const entry = catalogueEntry(target.name);
   if (entry === undefined || specialOf(target.name) !== undefined) return;
-  if (node.args.length < entry.arity || node.args.length > entry.arity + 1) {
-    errors.push({ code: CODES.type, message: `${target.name}: arity mismatch` });
+  if (phase === 'targets') {
+    if (node.args.length < entry.arity || node.args.length > entry.arity + (allowOut ? 1 : 0)) {
+      errors.push({ code: CODES.type, message: `${target.name}: arity mismatch` });
+    }
     return;
   }
+  if (node.args.length < entry.arity || node.args.length > entry.arity + 1) return;
   for (let i = 0; i < entry.arity && i < node.args.length; i++) {
     const kinds = kindSetOf(entry.decl.args[i]);
     const ev = evidenceKind(node.args[i], tree);
@@ -81,218 +81,193 @@ function checkBuiltinCall(node, tree, errors) {
   }
 }
 
-function checkUserCall(node, tree, errors) {
+function checkUserCall(node, tree, errors, phase, inQuery, allowOut) {
+  if (phase !== 'targets') return;
   const { target } = node;
   const rs = nodeAtPath(tree, target.path)?.rules;
   if (rs === undefined || rs === null) return;
   const fnArity = rs.rules[0]?.args?.length ?? rs.default?.args?.length ?? 0;
-  if (node.args.length < fnArity || node.args.length > fnArity + 1) {
-    errors.push({ code: CODES.type, message: `${dottedPath(target.path)}: arity mismatch` });
+  if (node.args.length < fnArity || node.args.length > fnArity + (allowOut ? 1 : 0)) {
+    errors.push({
+      code: CODES.type,
+      message: inQuery
+        ? `${dottedPath(target.path)}: arity mismatch`
+        : `function ${dottedPath(target.path)} has arity ${fnArity}, got ${node.args.length} arguments`,
+    });
   }
 }
 
-function checkOneCall(node, locals, tree, errors) {
+function checkOneCall(node, locals, tree, errors, phase, inQuery, allowOut) {
   const { target } = node;
   if (target === null) {
+    if (phase !== 'targets') return;
     if (node.fn.kind === 'Ref' && node.fn.head.kind === 'Var' && locals.has(node.fn.head.name)) return;
     const name = dottedNameOf(node.fn);
     if (name !== null) errors.push({ code: CODES.type, message: `undefined function ${name}` });
     return;
   }
-  if (target.kind === 'builtin') checkBuiltinCall(node, tree, errors);
-  else checkUserCall(node, tree, errors);
+  if (target.kind === 'builtin') checkBuiltinCall(node, tree, errors, phase, allowOut);
+  else checkUserCall(node, tree, errors, phase, inQuery, allowOut);
 }
 
-function checkCallsInTerm(node, locals, tree, errors) {
+function checkCallsInTerm(node, locals, tree, errors, phase, inQuery, top = false) {
   if (!node || typeof node !== 'object') return;
   switch (node.kind) {
     case 'Call':
-      for (const a of node.args) checkCallsInTerm(a, locals, tree, errors);
-      checkCallsInTerm(node.fn, locals, tree, errors);
-      checkOneCall(node, locals, tree, errors);
+      for (const a of node.args) checkCallsInTerm(a, locals, tree, errors, phase, inQuery);
+      checkCallsInTerm(node.fn, locals, tree, errors, phase, inQuery);
+      checkOneCall(node, locals, tree, errors, phase, inQuery, top);
       break;
     case 'Ref':
-      checkCallsInTerm(node.head, locals, tree, errors);
-      for (const s of node.path) checkCallsInTerm(s, locals, tree, errors);
+      checkCallsInTerm(node.head, locals, tree, errors, phase, inQuery);
+      for (const s of node.path) checkCallsInTerm(s, locals, tree, errors, phase, inQuery);
       break;
     case 'ArrayTerm':
     case 'SetTerm':
-      for (const item of node.items) checkCallsInTerm(item, locals, tree, errors);
+      for (const item of node.items) checkCallsInTerm(item, locals, tree, errors, phase, inQuery);
       break;
     case 'ObjectTerm':
       for (const [k, v] of node.entries) {
-        checkCallsInTerm(k, locals, tree, errors);
-        checkCallsInTerm(v, locals, tree, errors);
+        checkCallsInTerm(k, locals, tree, errors, phase, inQuery);
+        checkCallsInTerm(v, locals, tree, errors, phase, inQuery);
       }
       break;
     case 'ArrayCompr':
     case 'SetCompr':
-      checkCallsInTerm(node.term, locals, tree, errors);
-      checkCallsInBody(node.body, locals, tree, errors);
+      checkCallsInTerm(node.term, locals, tree, errors, phase, inQuery);
+      checkCallsInBody(node.body, locals, tree, errors, phase, inQuery);
       break;
     case 'ObjectCompr':
-      checkCallsInTerm(node.key, locals, tree, errors);
-      checkCallsInTerm(node.value, locals, tree, errors);
-      checkCallsInBody(node.body, locals, tree, errors);
+      checkCallsInTerm(node.key, locals, tree, errors, phase, inQuery);
+      checkCallsInTerm(node.value, locals, tree, errors, phase, inQuery);
+      checkCallsInBody(node.body, locals, tree, errors, phase, inQuery);
       break;
     case 'Template':
-      for (const part of node.parts) if (typeof part !== 'string') checkCallsInTerm(part, locals, tree, errors);
+      for (const part of node.parts) if (typeof part !== 'string') checkCallsInTerm(part, locals, tree, errors, phase, inQuery);
       break;
     default:
       break;
   }
 }
 
-function checkCallsInLiteral(lit, locals, tree, errors) {
+function checkCallsInLiteral(lit, locals, tree, errors, phase, inQuery) {
   switch (lit.kind) {
     case 'Expr':
-      checkCallsInTerm(lit.term, locals, tree, errors);
+      checkCallsInTerm(lit.term, locals, tree, errors, phase, inQuery, true);
       break;
     case 'SomeIn':
-      checkCallsInTerm(lit.domain, locals, tree, errors);
+      checkCallsInTerm(lit.domain, locals, tree, errors, phase, inQuery);
       break;
     case 'Every':
-      checkCallsInTerm(lit.domain, locals, tree, errors);
-      checkCallsInBody(lit.body, locals, tree, errors);
+      checkCallsInTerm(lit.domain, locals, tree, errors, phase, inQuery);
+      checkCallsInBody(lit.body, locals, tree, errors, phase, inQuery);
       break;
     case 'And':
     case 'Or':
-      checkCallsInBody(lit.left, locals, tree, errors);
-      checkCallsInBody(lit.right, locals, tree, errors);
+      checkCallsInBody(lit.left, locals, tree, errors, phase, inQuery);
+      checkCallsInBody(lit.right, locals, tree, errors, phase, inQuery);
       break;
     default:
       break;
   }
-  for (const m of lit.with ?? []) checkCallsInTerm(m.value, locals, tree, errors);
+  for (const m of lit.with ?? []) checkCallsInTerm(m.value, locals, tree, errors, phase, inQuery);
 }
 
-function checkCallsInBody(body, locals, tree, errors) {
-  for (const lit of body) checkCallsInLiteral(lit, locals, tree, errors);
+function checkCallsInBody(body, locals, tree, errors, phase, inQuery) {
+  for (const lit of body) checkCallsInLiteral(lit, locals, tree, errors, phase, inQuery);
 }
 
-export function checkCalls(ordered, tree, query, errors) {
+export function checkCalls(ordered, tree, query, errors, phase) {
   const visitRule = (rule) => {
     const locals = new Set();
     if (rule.args) for (const a of rule.args) collectBoundNames(a, locals);
     collectBodyLocals(rule.body, locals);
-    for (const s of rule.ref.path) checkCallsInTerm(s, locals, tree, errors);
-    if (rule.key) checkCallsInTerm(rule.key, locals, tree, errors);
-    if (rule.value) checkCallsInTerm(rule.value, locals, tree, errors);
-    checkCallsInBody(rule.body, locals, tree, errors);
+    for (const s of rule.ref.path) checkCallsInTerm(s, locals, tree, errors, phase, false);
+    if (rule.key) checkCallsInTerm(rule.key, locals, tree, errors, phase, false);
+    if (rule.value) checkCallsInTerm(rule.value, locals, tree, errors, phase, false);
+    checkCallsInBody(rule.body, locals, tree, errors, phase, false);
     if (rule.else) visitRule(rule.else);
   };
   for (const mod of ordered) for (const rule of mod.rules) visitRule(rule);
   const queryLocals = new Set();
   collectBodyLocals(query, queryLocals);
-  checkCallsInBody(query, queryLocals, tree, errors);
+  checkCallsInBody(query, queryLocals, tree, errors, phase, true);
 }
 
-// ---- refs that cannot resolve ----
+// ---- assign declarations ----
 
-function allScalarDefs(rs) {
-  return rs.rules.every((rule) => rule.value === null || rule.value.kind === 'Scalar');
-}
-
-function checkRefsInTerm(node, tree, errors, isFnRef) {
-  if (!node || typeof node !== 'object') return;
-  switch (node.kind) {
-    case 'Call':
-      checkRefsInTerm(node.fn, tree, errors, true);
-      for (const a of node.args) checkRefsInTerm(a, tree, errors, false);
-      break;
-    case 'Ref':
-      if (!isFnRef) checkOneRef(node, tree, errors);
-      checkRefsInTerm(node.head, tree, errors, false);
-      for (const s of node.path) checkRefsInTerm(s, tree, errors, false);
-      break;
-    case 'ArrayTerm':
-    case 'SetTerm':
-      for (const item of node.items) checkRefsInTerm(item, tree, errors, false);
-      break;
-    case 'ObjectTerm':
-      for (const [k, v] of node.entries) {
-        checkRefsInTerm(k, tree, errors, false);
-        checkRefsInTerm(v, tree, errors, false);
-      }
-      break;
-    case 'ArrayCompr':
-    case 'SetCompr':
-      checkRefsInTerm(node.term, tree, errors, false);
-      checkRefsInBody(node.body, tree, errors);
-      break;
-    case 'ObjectCompr':
-      checkRefsInTerm(node.key, tree, errors, false);
-      checkRefsInTerm(node.value, tree, errors, false);
-      checkRefsInBody(node.body, tree, errors);
-      break;
-    case 'Template':
-      for (const part of node.parts) if (typeof part !== 'string') checkRefsInTerm(part, tree, errors, false);
-      break;
-    default:
-      break;
-  }
-}
-
-function checkRefsInLiteral(lit, tree, errors) {
-  switch (lit.kind) {
-    case 'Expr':
-      checkRefsInTerm(lit.term, tree, errors, false);
-      break;
-    case 'SomeIn':
-      if (lit.key) checkRefsInTerm(lit.key, tree, errors, false);
-      checkRefsInTerm(lit.value, tree, errors, false);
-      checkRefsInTerm(lit.domain, tree, errors, false);
-      break;
-    case 'Every':
-      if (lit.key) checkRefsInTerm(lit.key, tree, errors, false);
-      checkRefsInTerm(lit.value, tree, errors, false);
-      checkRefsInTerm(lit.domain, tree, errors, false);
-      checkRefsInBody(lit.body, tree, errors);
-      break;
-    case 'And':
-    case 'Or':
-      checkRefsInBody(lit.left, tree, errors);
-      checkRefsInBody(lit.right, tree, errors);
-      break;
-    default:
-      break;
-  }
-  for (const m of lit.with ?? []) checkRefsInTerm(m.value, tree, errors, false);
-}
-
-function checkRefsInBody(body, tree, errors) {
-  for (const lit of body) checkRefsInLiteral(lit, tree, errors);
-}
-
-function checkOneRef(node, tree, errors) {
-  if (node.head.kind !== 'Var' || node.head.name !== 'data') return;
-  if (!node.path.every((s) => s.kind === 'Scalar')) return;
-  const path = node.path.map((s) => s.value);
-  let cur = tree;
-  for (let i = 0; i < path.length; i++) {
-    const child = cur.children.get(segKey(path[i]));
-    if (child === undefined) return;
-    if (child.rules !== null) {
-      if (child.rules.kind === 'function') {
-        errors.push({ code: CODES.type, message: `function ${dottedPath(path)} used as reference, not called` });
-      } else if (child.rules.kind === 'complete' && i < path.length - 1 && allScalarDefs(child.rules)) {
-        errors.push({ code: CODES.type, message: `undefined ref: ${dottedPath(path)}` });
-      }
-      return;
+function collectTermVars(term, out) {
+  if (!term || typeof term !== 'object') return;
+  if (term.kind === 'Var') out.push(term.name);
+  else if (term.kind === 'Ref') {
+    collectTermVars(term.head, out);
+    for (const seg of term.path) collectTermVars(seg, out);
+  } else if (term.kind === 'Call') {
+    for (const a of term.args) collectTermVars(a, out);
+  } else if (term.kind === 'ArrayTerm' || term.kind === 'SetTerm') {
+    for (const item of term.items) collectTermVars(item, out);
+  } else if (term.kind === 'ObjectTerm') {
+    for (const [k, v] of term.entries) {
+      collectTermVars(k, out);
+      collectTermVars(v, out);
     }
-    cur = child;
   }
 }
 
-export function checkRefs(ordered, tree, query, errors) {
+function checkDeclarationsInBody(body, errors) {
+  const assigned = new Set();
+  const declared = new Set();
+  for (const lit of body) {
+    if (errors.length > 0) return;
+    if (lit.kind === 'Some') {
+      for (const v of lit.vars) {
+        if (assigned.has(v.name)) {
+          errors.push({ code: CODES.compile, message: `var ${v.name} assigned above` });
+          return;
+        }
+        if (declared.has(v.name)) {
+          errors.push({ code: CODES.compile, message: `var ${v.name} declared above` });
+          return;
+        }
+        declared.add(v.name);
+      }
+    } else if (lit.kind === 'Expr' && lit.term.kind === 'Call' && lit.term.target?.name === 'assign') {
+      const vars = [];
+      patternVars(lit.term.args[0], vars);
+      const rhsVars = [];
+      collectTermVars(lit.term.args[1], rhsVars);
+      for (const name of vars) {
+        if (rhsVars.includes(name)) {
+          errors.push({ code: CODES.compile, message: `var ${name} referenced above` });
+          return;
+        }
+      }
+      for (const name of vars) {
+        if (declared.has(name)) {
+          errors.push({ code: CODES.compile, message: `var ${name} declared above` });
+          return;
+        }
+        if (assigned.has(name)) {
+          errors.push({ code: CODES.compile, message: `var ${name} assigned above` });
+          return;
+        }
+        assigned.add(name);
+      }
+    } else if (lit.kind === 'Every') {
+      checkDeclarationsInBody(lit.body, errors);
+    } else if (lit.kind === 'And' || lit.kind === 'Or') {
+      checkDeclarationsInBody(lit.left, errors);
+      checkDeclarationsInBody(lit.right, errors);
+    }
+  }
+}
+
+export function checkDeclarations(ordered, query, errors) {
   const visitRule = (rule) => {
-    for (const s of rule.ref.path) checkRefsInTerm(s, tree, errors, false);
-    if (rule.key) checkRefsInTerm(rule.key, tree, errors, false);
-    if (rule.value) checkRefsInTerm(rule.value, tree, errors, false);
-    checkRefsInBody(rule.body, tree, errors);
+    checkDeclarationsInBody(rule.body, errors);
     if (rule.else) visitRule(rule.else);
   };
   for (const mod of ordered) for (const rule of mod.rules) visitRule(rule);
-  checkRefsInBody(query, tree, errors);
+  checkDeclarationsInBody(query, errors);
 }
 

@@ -1,0 +1,146 @@
+// The simple builtins evaluated inside L005-eval: comparison, membership, count and exact
+// decimal arithmetic, each yielding [value, env] pairs like every evaluator.
+
+import { CODES, RegoError } from '../../core/errors.js';
+import { evaluate, match } from '../../core/eval.js';
+import { decimalOf, num, toBigInt, toFloat } from '../../core/number.js';
+import { compare, equal, isArray, isNumber, isObject, isSet, isString, setOf } from '../../core/value.js';
+
+/** evalArgs(terms, env): every [values, env] of the argument terms, left to right. */
+export function* evalArgs(terms, env, index = 0, acc = []) {
+  if (index === terms.length) {
+    yield [acc, env];
+    return;
+  }
+  for (const [val, e] of evaluate(terms[index], env)) {
+    yield* evalArgs(terms, e, index + 1, [...acc, val]);
+  }
+}
+
+
+export function* emitResult(res, outputTerm, env) {
+  if (res === undefined) return;
+  if (outputTerm === null) {
+    yield [res, env];
+    return;
+  }
+  for (const e2 of match(outputTerm, res, env)) yield [true, e2];
+}
+
+
+const COMPARE_OPS = {
+  equal: (c) => c === 0,
+  neq: (c) => c !== 0,
+  gt: (c) => c > 0,
+  gte: (c) => c >= 0,
+  lt: (c) => c < 0,
+  lte: (c) => c <= 0,
+};
+
+// A number as {coeff, scale}: value = coeff x 10^-scale, coeff a signed bigint.
+function scaledOf(n) {
+  const d = decimalOf(n);
+  if (d.sign === 0) return { coeff: 0n, scale: 0n };
+  const scale = BigInt(d.digits.length) - d.exp;
+  return { coeff: BigInt(d.sign) * BigInt(d.digits), scale };
+}
+
+function numberOfScaled({ coeff, scale }) {
+  if (coeff === 0n) return num('0');
+  let c = coeff;
+  let s = scale;
+  while (s > 0n && c % 10n === 0n) {
+    c /= 10n;
+    s -= 1n;
+  }
+  const neg = c < 0n;
+  const digits = (neg ? -c : c).toString();
+  let text;
+  if (s <= 0n) text = digits + '0'.repeat(Number(-s));
+  else if (BigInt(digits.length) > s) text = `${digits.slice(0, digits.length - Number(s))}.${digits.slice(digits.length - Number(s))}`;
+  else text = `0.${'0'.repeat(Number(s) - digits.length)}${digits}`;
+  return num(neg ? `-${text}` : text);
+}
+
+function arithValue(name, a, b) {
+  if (name === 'minus' && isSet(a) && isSet(b)) {
+    return setOf(a.values().filter((x) => !b.has(x)));
+  }
+  if (!isNumber(a) || !isNumber(b)) return undefined;
+  if (name === 'rem') {
+    const x = toBigInt(a);
+    const y = toBigInt(b);
+    if (x === null || y === null || y === 0n) {
+      throw new RegoError([{ code: CODES.evalBuiltin, message: 'rem: operand must be int' }]);
+    }
+    return num(x % y);
+  }
+  if (name === 'div') {
+    if (toFloat(b) === 0) {
+      throw new RegoError([{ code: CODES.evalBuiltin, message: 'div: divide by zero' }]);
+    }
+    const x = scaledOf(a);
+    const y = scaledOf(b);
+    // Exact when the quotient terminates soon; else the double OPA prints.
+    let coeff = x.coeff * 10n ** 30n;
+    const denom = y.coeff;
+    const scale = 30n + x.scale - y.scale;
+    if (coeff % denom === 0n) return numberOfScaled({ coeff: coeff / denom, scale });
+    return num(toFloat(a) / toFloat(b));
+  }
+  const x = scaledOf(a);
+  const y = scaledOf(b);
+  if (name === 'mul') return numberOfScaled({ coeff: x.coeff * y.coeff, scale: x.scale + y.scale });
+  const scale = x.scale > y.scale ? x.scale : y.scale;
+  const cx = x.coeff * 10n ** (scale - x.scale);
+  const cy = y.coeff * 10n ** (scale - y.scale);
+  return numberOfScaled({ coeff: name === 'plus' ? cx + cy : cx - cy, scale });
+}
+
+function countValue(v) {
+  if (isString(v)) return num(BigInt([...v].length));
+  if (isArray(v)) return num(BigInt(v.length));
+  if (isObject(v) || isSet(v)) return num(BigInt(v.size));
+  return undefined;
+}
+
+function memberValue(name, vals) {
+  if (name === 'internal.member_2') {
+    const [x, xs] = vals;
+    if (isArray(xs)) return xs.some((el) => equal(el, x));
+    if (isSet(xs)) return xs.has(x);
+    if (isObject(xs)) return xs.entries().some(([, v]) => equal(v, x));
+    return false;
+  }
+  const [k, v, xs] = vals;
+  if (isArray(xs)) return isNumber(k) && xs[Number(k.text)] !== undefined && equal(xs[Number(k.text)], v);
+  if (isSet(xs)) return equal(k, v) && xs.has(v);
+  if (isObject(xs)) return xs.get(k) !== undefined && equal(xs.get(k), v);
+  return false;
+}
+
+function simpleValue(name, vals) {
+  if (name === 'count') return countValue(vals[0]);
+  if (name === 'internal.member_2' || name === 'internal.member_3') return memberValue(name, vals);
+  if (COMPARE_OPS[name] !== undefined) return COMPARE_OPS[name](compare(vals[0], vals[1]));
+  return arithValue(name, vals[0], vals[1]);
+}
+
+export function* evalSimpleBuiltin(node, name, env) {
+  const arity = name === 'count' ? 1 : name === 'internal.member_3' ? 3 : 2;
+  const hasOut = node.args.length === arity + 1;
+  if (node.args.length !== arity && !hasOut) return;
+  const inputTerms = hasOut ? node.args.slice(0, arity) : node.args;
+  const outputTerm = hasOut ? node.args[arity] : null;
+  for (const [vals, e] of evalArgs(inputTerms, env)) {
+    const value = simpleValue(name, vals);
+    if (value === undefined) continue;
+    yield* emitResult(value, outputTerm, e);
+  }
+}
+
+export const SIMPLE_BUILTINS = new Set([
+  'equal', 'neq', 'gt', 'gte', 'lt', 'lte', 'plus', 'minus', 'mul', 'div', 'rem', 'count',
+  'internal.member_2', 'internal.member_3',
+]);
+

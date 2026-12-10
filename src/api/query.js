@@ -63,9 +63,28 @@ function isSpecialCall(term) {
 function canCaptureFalse(query) {
   if (query.length !== 1) return false;
   const lit = query[0];
-  if (lit.kind !== 'Expr' || lit.negated || lit.with.length > 0) return false;
+  if (lit.kind !== 'Expr' || lit.negated) return false;
   if (isSpecialOrOutputCall(lit.term)) return false;
   return !hasIteratingVar(lit.term);
+}
+
+// The [value, env] pairs of an Expr literal's term, its `with` replacements applied.
+function* evalExprTerm(lit, env) {
+  if (lit.with.length === 0) {
+    yield* evaluate(lit.term, env);
+    return;
+  }
+  const capture = {
+    kind: 'Call',
+    text: lit.text,
+    fn: { kind: 'Ref', text: 'assign', head: { kind: 'Var', name: 'assign', text: 'assign' }, path: [] },
+    args: [{ kind: 'Var', name: '$capture', text: '$capture' }, lit.term],
+    target: { kind: 'builtin', name: 'assign' },
+    infix: ':=',
+  };
+  for (const e of evalLiteral({ ...lit, term: capture }, env)) {
+    yield [e.lookup('$capture'), e];
+  }
 }
 
 function* evalQuerySteps(query, idx, env, acc) {
@@ -74,8 +93,8 @@ function* evalQuerySteps(query, idx, env, acc) {
     return;
   }
   const lit = query[idx];
-  if (lit.kind === 'Expr' && !lit.negated && lit.with.length === 0 && !isSpecialCall(lit.term)) {
-    for (const [val, e] of evaluate(lit.term, env)) {
+  if (lit.kind === 'Expr' && !lit.negated && !isSpecialCall(lit.term)) {
+    for (const [val, e] of evalExprTerm(lit, env)) {
       if (holds(val)) yield* evalQuerySteps(query, idx + 1, e, [...acc, { text: lit.text, value: val }]);
     }
     return;
@@ -103,7 +122,7 @@ export function runQuery(query, env) {
   const rows = [];
   if (canCaptureFalse(query)) {
     const lit = query[0];
-    for (const [val, e] of evaluate(lit.term, env)) {
+    for (const [val, e] of evalExprTerm(lit, env)) {
       rows.push({ expressions: [{ text: lit.text, value: val }], bindings: buildBindings(e, queryVars) });
     }
   } else {

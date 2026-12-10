@@ -61,10 +61,23 @@ function makePkgRef(pkgScalars, name, extraPath, text) {
   };
 }
 
+function aliasRef(alias, extraPath, text) {
+  return {
+    kind: 'Ref',
+    text,
+    head: { kind: 'Var', name: alias.ref.head.name, text: alias.ref.head.name },
+    path: [...alias.ref.path, ...extraPath],
+  };
+}
+
 function resolveRef(node, ctx) {
   const path = node.path.map((s) => resolveTerm(s, ctx));
-  if (node.head.kind === 'Var' && ctx.pkgRules.has(node.head.name) && !ctx.locals.has(node.head.name)) {
-    return makePkgRef(ctx.pkgScalars, node.head.name, path, node.text);
+  if (node.head.kind === 'Var' && !ctx.locals.has(node.head.name)) {
+    const alias = ctx.aliases?.get(node.head.name);
+    if (alias !== undefined) return aliasRef(alias, path, node.text);
+    if (ctx.pkgRules.has(node.head.name)) {
+      return makePkgRef(ctx.pkgScalars, node.head.name, path, node.text);
+    }
   }
   return { ...node, head: resolveTerm(node.head, ctx), path };
 }
@@ -89,11 +102,16 @@ export function resolveTerm(node, ctx) {
   switch (node.kind) {
     case 'Scalar':
       return node;
-    case 'Var':
-      if (ctx.pkgRules.has(node.name) && !ctx.locals.has(node.name)) {
-        return makePkgRef(ctx.pkgScalars, node.name, [], node.text);
+    case 'Var': {
+      if (!ctx.locals.has(node.name)) {
+        const alias = ctx.aliases?.get(node.name);
+        if (alias !== undefined) return aliasRef(alias, [], node.text);
+        if (ctx.pkgRules.has(node.name)) {
+          return makePkgRef(ctx.pkgScalars, node.name, [], node.text);
+        }
       }
       return node;
+    }
     case 'Ref':
       return resolveRef(node, ctx);
     case 'Call':

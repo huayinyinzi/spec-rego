@@ -8,18 +8,22 @@ import { Env } from '../../core/env.js';
 import { CODES, notImplemented, regoError } from '../../core/errors.js';
 import { evalBody, evaluate } from '../../core/eval.js';
 import { refPathText, textOfCapped } from '../../core/text.js';
-import { equal, isObject, keyOf, objectOf } from '../../core/value.js';
-
-const REFUSAL = { set: 'L009-partial-set', object: 'L010-partial-object', ref: 'L018-ref-heads' };
+import { equal, isObject, keyOf, objectOf, setOf } from '../../core/value.js';
 
 function formatPath(path) {
   return refPathText(path);
 }
 
-function refuseCompleteForm(rule) {
-  if (rule.else !== null) notImplemented('L017-else');
-  if (rule.ref.path.length > 0) notImplemented('L007-complete');
-  if (rule.value !== null && !rule.assign) notImplemented('L007-complete');
+// One rule's values: its body's envs give the value term's values; an else chain answers only
+// when the body never holds.
+function* ruleValues(rule, ctx) {
+  let held = false;
+  for (const env of evalBody(rule.body, Env.of(ctx))) {
+    held = true;
+    if (rule.value === null) yield true;
+    else for (const [v] of evaluate(rule.value, env)) yield v;
+  }
+  if (!held && rule.else !== null) yield* ruleValues(rule.else, ctx);
 }
 
 function evalComplete(rs, ctx) {
@@ -27,17 +31,16 @@ function evalComplete(rs, ctx) {
   const differing = [];
   for (const rule of rs.rules) {
     let diff = null;
-    for (const env of evalBody(rule.body, Env.of(ctx))) {
-      const values = rule.value === null ? [true] : [...evaluate(rule.value, env)].map(([v]) => v);
-      for (const v of values) {
-        if (first === null) first = { value: v, rule };
-        else if (diff === null && !equal(v, first.value)) diff = { value: v, rule };
-      }
+    for (const v of ruleValues(rule, ctx)) {
+      if (first === null) first = { value: v, rule };
+      else if (diff === null && !equal(v, first.value)) diff = { value: v, rule };
     }
     if (diff !== null) differing.push(diff);
   }
   if (first === null) {
-    if (rs.default !== null) notImplemented('L008-default');
+    if (rs.default !== null) {
+      for (const v of ruleValues(rs.default, ctx)) return v;
+    }
     return undefined;
   }
   if (differing.length > 0) {
@@ -49,6 +52,39 @@ function evalComplete(rs, ctx) {
   return first.value;
 }
 
+function evalPartialSet(rs, ctx) {
+  const values = [];
+  for (const rule of rs.rules) {
+    for (const env of evalBody(rule.body, Env.of(ctx))) {
+      for (const [v] of evaluate(rule.key, env)) values.push(v);
+    }
+  }
+  return setOf(values);
+}
+
+function evalPartialObject(rs, ctx) {
+  const pairs = [];
+  const seen = new Map();
+  for (const rule of rs.rules) {
+    for (const env of evalBody(rule.body, Env.of(ctx))) {
+      for (const [k, e2] of evaluate(rule.key, env)) {
+        const values = rule.value === null ? [true] : [...evaluate(rule.value, e2)].map(([v]) => v);
+        for (const v of values) {
+          const id = keyOf(k);
+          if (seen.has(id) && !equal(seen.get(id), v)) {
+            throw regoError(CODES.evalConflict, 'object keys must be unique');
+          }
+          if (!seen.has(id)) {
+            seen.set(id, v);
+            pairs.push([k, v]);
+          }
+        }
+      }
+    }
+  }
+  return objectOf(pairs);
+}
+
 /** A demand for another rule set's value, thrown to the trampoline in ruleSetValue. */
 class NeedValue {
   constructor(rs) {
@@ -58,8 +94,9 @@ class NeedValue {
 
 function evalRuleSet(rs, ctx) {
   if (rs.kind === 'function') notImplemented('L011-functions');
-  if (rs.kind !== 'complete') notImplemented(REFUSAL[rs.kind] ?? 'L007-complete');
-  for (const rule of rs.rules) refuseCompleteForm(rule);
+  if (rs.kind === 'set') return evalPartialSet(rs, ctx);
+  if (rs.kind === 'object') return evalPartialObject(rs, ctx);
+  if (rs.kind !== 'complete') notImplemented('L018-ref-heads');
   return evalComplete(rs, ctx);
 }
 
@@ -87,8 +124,10 @@ export function ruleSetValue(rs, ctx) {
         stack.pop();
       } catch (err) {
         if (!(err instanceof NeedValue)) throw err;
-        if (stack.includes(err.rs)) {
-          throw regoError(CODES.recursion, `rule ${formatPath(err.rs.path)} is recursive`);
+        const at = stack.indexOf(err.rs);
+        if (at !== -1) {
+          const cycle = [...stack.slice(at), err.rs].map((s) => formatPath(s.path)).join(' -> ');
+          throw regoError(CODES.recursion, `rule ${formatPath(err.rs.path)} is recursive: ${cycle}`);
         }
         stack.push(err.rs);
       }

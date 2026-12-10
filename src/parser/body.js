@@ -1,5 +1,6 @@
 // Body and literal parsing for L003-parser: literals, `with` modifiers, separators.
 
+import { CODES } from '../core/errors.js';
 import { syntaxOf } from '../core/registry.js';
 import { ASSIGN, UNIFY, tokenKey } from '../core/syntax.js';
 import { makeBuiltinRef, parseRefSuffixes, parseTermImpl, tryCommaIn } from './expr.js';
@@ -27,6 +28,71 @@ function parseWithModifiers(p) {
   return mods;
 }
 
+function parseExprLiteral(p, start) {
+  let term = tryCommaIn(p, parseTermImpl(p, 0));
+  if (p.at('=') || p.at(':=')) {
+    const op = p.next();
+    const right = parseTermImpl(p, 0);
+    const fnName = op.value === ':=' ? ASSIGN : UNIFY;
+    term = { kind: 'Call', text: p.text(start), fn: makeBuiltinRef(fnName), args: [term, right], target: null, infix: op.value };
+  }
+  return { kind: 'Expr', text: p.text(start), term, negated: false, with: [] };
+}
+
+function parseVarTerm(p) {
+  const tok = p.peek();
+  if (tok.type !== 'ident') p.fail('expected variable');
+  p.next();
+  return { kind: 'Var', name: tok.value, text: tok.text };
+}
+
+// Fallback literal forms (not / some / some-in / every) when their syntax leaf is a stub.
+function parseKeywordLiteral(p, start) {
+  if (start.value === 'not') {
+    p.next();
+    const inner = parseExprLiteral(p, start);
+    return { ...inner, negated: true, text: p.text(start) };
+  }
+  if (start.value === 'some') {
+    p.next();
+    const first = parseVarTerm(p);
+    if (p.accept('in')) {
+      const domain = parseTermImpl(p, 0);
+      return { kind: 'SomeIn', text: p.text(start), key: null, value: first, domain, negated: false, with: [] };
+    }
+    if (p.at(',')) {
+      const mark = p.mark();
+      p.next();
+      const second = parseVarTerm(p);
+      if (p.accept('in')) {
+        const domain = parseTermImpl(p, 0);
+        return { kind: 'SomeIn', text: p.text(start), key: first, value: second, domain, negated: false, with: [] };
+      }
+      p.reset(mark);
+      const vars = [first];
+      while (p.accept(',')) vars.push(parseVarTerm(p));
+      return { kind: 'Some', text: p.text(start), vars, negated: false, with: [] };
+    }
+    return { kind: 'Some', text: p.text(start), vars: [first], negated: false, with: [] };
+  }
+  if (start.value === 'every') {
+    p.next();
+    const first = parseVarTerm(p);
+    let key = null;
+    let value = first;
+    if (p.accept(',')) {
+      key = first;
+      value = parseVarTerm(p);
+    }
+    p.expect('in');
+    const domain = parseTermImpl(p, 0);
+    p.expect('{');
+    const body = parseBodyImpl(p, '}');
+    return { kind: 'Every', text: p.text(start), key, value, domain, body, negated: false, with: [] };
+  }
+  return null;
+}
+
 export function parseLiteralImpl(p) {
   const start = p.peek();
   const key = tokenKey(start);
@@ -39,16 +105,17 @@ export function parseLiteralImpl(p) {
   const litFn = syntaxOf('literal', key);
   let lit;
   if (litFn !== undefined) {
-    lit = litFn(p, p.next());
-  } else {
-    let term = tryCommaIn(p, parseTermImpl(p, 0));
-    if (p.at('=') || p.at(':=')) {
-      const op = p.next();
-      const right = parseTermImpl(p, 0);
-      const fnName = op.value === ':=' ? ASSIGN : UNIFY;
-      term = { kind: 'Call', text: p.text(start), fn: makeBuiltinRef(fnName), args: [term, right], target: null, infix: op.value };
+    const mark = p.mark();
+    try {
+      lit = litFn(p, p.next());
+    } catch (err) {
+      if (err?.code !== CODES.notImplemented) throw err;
+      p.reset(mark);
+      lit = parseKeywordLiteral(p, start);
+      if (lit === null) throw err;
     }
-    lit = { kind: 'Expr', text: p.text(start), term, negated: false, with: [] };
+  } else {
+    lit = parseExprLiteral(p, start);
   }
   const mods = parseWithModifiers(p);
   if (mods.length > 0) {

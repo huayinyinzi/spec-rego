@@ -1,5 +1,6 @@
 // L004-modules: Modules into a program (DESIGN.md "Compile stages" and "Rules and documents").
 
+import { CODES, compileErrors } from '../core/errors.js';
 import { defineStage } from '../core/registry.js';
 import { compareStrings, isNumber, keyOf } from '../core/value.js';
 import { runChecks } from './modules/checks.js';
@@ -53,10 +54,13 @@ function addRuleToTree(tree, pkgPath, rule) {
   const fullPath = [...pkgPath, ...headGroundPrefix(rule.ref)];
   const node = ensureNode(tree, fullPath);
   if (node.rules === null) {
-    node.rules = { path: fullPath, kind: rule.kind, rules: [], default: null };
+    node.rules = { path: fullPath, kind: rule.kind, rules: [], default: null, kinds: new Set(), defaults: [] };
   }
-  if (rule.default) node.rules.default = rule;
-  else node.rules.rules.push(rule);
+  node.rules.kinds.add(rule.kind);
+  if (rule.default) {
+    node.rules.default = rule;
+    node.rules.defaults.push(rule);
+  } else node.rules.rules.push(rule);
 }
 
 function sortModulesByFileName(modules) {
@@ -91,17 +95,33 @@ function compileModules(program) {
   for (const mod of ordered) {
     const pkgPath = mod.package.path.map((s) => s.value);
     const pkgKey = pkgPath.map(writtenKey).join('/');
+    const aliases = new Map();
+    for (const imp of mod.imports ?? []) {
+      const head = imp.path.head.name;
+      if (head !== 'data' && head !== 'input') continue;
+      const last = imp.path.path[imp.path.path.length - 1];
+      const name = imp.alias ?? (typeof last?.value === 'string' ? last.value : null);
+      if (name === null) continue;
+      const first = aliases.get(name);
+      if (first !== undefined) {
+        throw compileErrors([{ code: CODES.compile, message: `import must not shadow ${first.text}` }]);
+      }
+      aliases.set(name, { ref: imp.path, text: imp.text });
+    }
     const baseCtx = {
       tree,
       lookupNode: treeNodeAt,
       pkgScalars: mod.package.path,
       pkgRules: pkgRuleMap.get(pkgKey) ?? new Set(),
       locals: new Set(),
+      aliases,
     };
     for (const rule of mod.rules) resolveRule(rule, baseCtx);
   }
 
-  const queryCtx = { tree, lookupNode: treeNodeAt, pkgScalars: [], pkgRules: new Set(), locals: new Set() };
+  const queryCtx = {
+    tree, lookupNode: treeNodeAt, pkgScalars: [], pkgRules: new Set(), locals: new Set(), aliases: new Map(),
+  };
   program.query = resolveBody(program.query, queryCtx);
 
   runChecks(ordered, tree, program.query);

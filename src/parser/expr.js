@@ -23,7 +23,29 @@ export function tryCommaIn(p, left) {
   if (infixIn === undefined) return left;
   const mark = p.mark();
   const comma = p.next();
-  const res = infixIn(p, left, comma);
+  let res;
+  try {
+    res = infixIn(p, left, comma);
+  } catch (err) {
+    if (err?.code !== CODES.notImplemented) throw err;
+    p.reset(mark);
+    p.next();
+    const second = parseTermImpl(p, INFIX.in.power + 1);
+    if (!p.at('in')) {
+      p.reset(mark);
+      return left;
+    }
+    p.next();
+    const right = parseTermImpl(p, INFIX.in.power + 1);
+    return {
+      kind: 'Call',
+      text: `${left.text}, ${second.text} in ${right.text}`,
+      fn: makeBuiltinRef('internal.member_3'),
+      args: [left, second, right],
+      target: null,
+      infix: 'in',
+    };
+  }
   if (res === null) {
     p.reset(mark);
     return left;
@@ -87,6 +109,7 @@ function parseScalar(p, tok) {
 function parseUnaryMinus(p, tok) {
   p.next();
   const next = p.peek();
+  if (next.value === '(') p.fail('unexpected token after "-"');
   if (next.type === 'number') {
     p.next();
     const negText = `-${next.text}`;
@@ -106,7 +129,19 @@ function parseUnaryMinus(p, tok) {
 function parseIdentOperand(p, tok) {
   if (tok.type === 'ident' && tok.value === 'set' && p.peek(1).value === '(' && !p.peek(1).nl && p.peek(2).value === ')') {
     const setFn = syntaxOf('term', 'set()');
-    if (setFn !== undefined) return parseRefSuffixes(p, setFn(p, p.next()), tok, false);
+    if (setFn !== undefined) {
+      const mark = p.mark();
+      try {
+        return parseRefSuffixes(p, setFn(p, p.next()), tok, false);
+      } catch (err) {
+        if (err?.code !== CODES.notImplemented) throw err;
+        p.reset(mark);
+      }
+    }
+    p.next();
+    p.next();
+    p.next();
+    return parseRefSuffixes(p, { kind: 'SetTerm', text: 'set()', items: [] }, tok, false);
   }
   p.next();
   const name = tok.value === '_' ? p.freshWildcard() : tok.value;
@@ -218,8 +253,14 @@ export function parseTermImpl(p, minPower = 0) {
     if (info === undefined || info.power < minPower) break;
     const custom = syntaxOf('infix', tok.value);
     if (custom !== undefined) {
-      left = custom(p, left, p.next());
-      continue;
+      const mark = p.mark();
+      try {
+        left = custom(p, left, p.next());
+        continue;
+      } catch (err) {
+        if (err?.code !== CODES.notImplemented) throw err;
+        p.reset(mark);
+      }
     }
     p.next();
     const right = parseTermImpl(p, info.power + 1);

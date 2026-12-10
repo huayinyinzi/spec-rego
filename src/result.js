@@ -22,7 +22,12 @@ function pushSeq(stack, items) {
 }
 
 function pushObject(stack, obj) {
-  const pairs = obj.entries().map(([k, v]) => [isString(k) ? k : jsonOf(k), v]);
+  // A non-string key is written as its JSON text (OPA's ast.JSON), so distinct keys can land on one
+  // output key ({1: "a", "1": "b"}): entries arrive in compare() order and the later one stands,
+  // as in OPA's own JSON object.
+  const byOutKey = new Map();
+  for (const [k, v] of obj.entries()) byOutKey.set(isString(k) ? k : jsonOf(k), v);
+  const pairs = [...byOutKey.entries()];
   pairs.sort((a, b) => compareStrings(a[0], b[0]));
   stack.push('}');
   for (let i = pairs.length - 1; i >= 0; i -= 1) {

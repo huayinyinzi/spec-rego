@@ -2,22 +2,14 @@
 
 import { treeNodeAt } from '../compiler/modules.js';
 import { catalogueEntry } from '../core/catalogue.js';
+import { Env } from '../core/env.js';
 import { CODES, RegoError } from '../core/errors.js';
-import { evaluate, match } from '../core/eval.js';
-import { builtinOf, defineMatch, defineNode, ruleOf, specialOf } from '../core/registry.js';
+import { evalBody, evaluate, match } from '../core/eval.js';
+import { builtinOf, defineMatch, defineNode, specialOf } from '../core/registry.js';
+import { refPathText, textOfCapped } from '../core/text.js';
 import { equal, holds } from '../core/value.js';
+import { emitResult, evalArgs, evalSimpleBuiltin, SIMPLE_BUILTINS } from './eval/builtins.js';
 import { dataAtGround, valueStep, walkData, walkWithStep } from './eval/lookup.js';
-
-/** evalArgs(terms, env): every [values, env] of the argument terms, left to right. */
-export function* evalArgs(terms, env, index = 0, acc = []) {
-  if (index === terms.length) {
-    yield [acc, env];
-    return;
-  }
-  for (const [val, e] of evaluate(terms[index], env)) {
-    yield* evalArgs(terms, e, index + 1, [...acc, val]);
-  }
-}
 
 /** dataAt(path, env): the value at the ground `data` path `path` (keys), rules evaluated, or undefined. */
 export function dataAt(path, env) {
@@ -69,16 +61,16 @@ function isBuiltinEvalError(err) {
   return err instanceof RegoError && (err.code === CODES.evalType || err.code === CODES.evalBuiltin);
 }
 
-function* emitResult(res, outputTerm, env) {
-  if (res === undefined) return;
-  if (outputTerm === null) {
-    yield [res, env];
+function* evalBuiltinCall(node, name, env) {
+  if (name === 'assign' || name === 'eq') {
+    const run = name === 'assign' ? evalAssign : evalEq;
+    for (const e of run(node, env)) yield [true, e];
     return;
   }
-  for (const e2 of match(outputTerm, res, env)) yield [true, e2];
-}
-
-function* evalBuiltinCall(node, name, env) {
+  if (SIMPLE_BUILTINS.has(name)) {
+    yield* evalSimpleBuiltin(node, name, env);
+    return;
+  }
   const special = specialOf(name);
   if (special !== undefined) {
     for (const e of special(node, env)) yield [true, e];
@@ -122,13 +114,64 @@ function* evalFunctionCall(node, path, env) {
   if (node.args.length !== arity && !hasOut) return;
   const inputTerms = hasOut ? node.args.slice(0, arity) : node.args;
   const outputTerm = hasOut ? node.args[arity] : null;
-  const fnRule = ruleOf('function');
   for (const [vals, e] of evalArgs(inputTerms, env)) {
-    const results = typeof fnRule === 'function' ? fnRule(ruleSet, vals, e) : fnRule.call(ruleSet, vals, e);
-    for (const res of results) {
+    for (const res of callFunctionValues(ruleSet, vals, e)) {
       yield* emitResult(res, outputTerm, e);
     }
   }
+}
+
+function* matchArgs(patterns, vals, env, index) {
+  if (index === patterns.length) {
+    yield env;
+    return;
+  }
+  for (const e of match(patterns[index], vals[index], env)) {
+    yield* matchArgs(patterns, vals, e, index + 1);
+  }
+}
+
+// A user function's values for one call: each definition whose arguments match and whose body
+// holds; conflicting values are OPA's conflict error, a default answers when no definition does.
+function callFunctionValues(ruleSet, vals, env) {
+  const base = Env.of(env.ctx);
+  let first = null;
+  const differing = [];
+  for (const rule of ruleSet.rules) {
+    let diff = null;
+    for (const e1 of matchArgs(rule.args ?? [], vals, base, 0)) {
+      for (const e2 of evalBody(rule.body, e1)) {
+        const values = rule.value === null ? [true] : [...evaluate(rule.value, e2)].map(([v]) => v);
+        for (const v of values) {
+          if (first === null) first = { value: v, rule };
+          else if (diff === null && !equal(v, first.value)) diff = { value: v, rule };
+        }
+      }
+    }
+    if (diff !== null) differing.push(diff);
+  }
+  if (first === null) {
+    const d = ruleSet.default;
+    if (d === null || d === undefined) return [];
+    const out = [];
+    for (const e1 of matchArgs(d.args ?? [], vals, base, 0)) {
+      for (const e2 of evalBody(d.body, e1)) {
+        if (d.value === null) out.push(true);
+        else for (const [v] of evaluate(d.value, e2)) out.push(v);
+      }
+    }
+    return out.slice(0, 1);
+  }
+  if (differing.length > 0) {
+    const lines = [first, ...differing]
+      .map(({ value, rule }) => `  ${textOfCapped(value, 80)} at module-${rule.module}.rego:${rule.line}`)
+      .join('\n');
+    throw new RegoError([{
+      code: CODES.evalConflict,
+      message: `function ${refPathText(ruleSet.path)} produced conflicting values for the same inputs:\n${lines}`,
+    }]);
+  }
+  return [first.value];
 }
 
 function* evalCall(node, env) {
@@ -140,9 +183,72 @@ function* evalCall(node, env) {
   }
 }
 
+function* evalAssign(node, env) {
+  const [lhs, rhs] = node.args;
+  for (const [val, e] of evaluate(rhs, env)) yield* match(lhs, val, e);
+}
+
+function isUnboundVar(term, env) {
+  return term.kind === 'Var' && env.lookup(term.name) === undefined;
+}
+
+function* unifyTerms(a, b, env) {
+  if (isUnboundVar(a, env)) {
+    for (const [val, e] of evaluate(b, env)) yield e.bind(a.name, val);
+    return;
+  }
+  if (isUnboundVar(b, env)) {
+    for (const [val, e] of evaluate(a, env)) yield e.bind(b.name, val);
+    return;
+  }
+  if (a.kind === 'ArrayTerm' && b.kind === 'ArrayTerm' && a.items.length === b.items.length) {
+    yield* unifyItems(a.items, b.items, env, 0);
+    return;
+  }
+  let yielded = false;
+  for (const [val, e] of evaluate(a, env)) {
+    for (const e2 of match(b, val, e)) {
+      yielded = true;
+      yield e2;
+    }
+  }
+  if (!yielded) {
+    for (const [val, e] of evaluate(b, env)) yield* match(a, val, e);
+  }
+}
+
+function* unifyItems(as, bs, env, index) {
+  if (index === as.length) {
+    yield env;
+    return;
+  }
+  for (const e of unifyTerms(as[index], bs[index], env)) {
+    yield* unifyItems(as, bs, e, index + 1);
+  }
+}
+
+function* evalEq(node, env) {
+  yield* unifyTerms(node.args[0], node.args[1], env);
+}
+
 function* evalExpr(node, env) {
   if (node.term.kind === 'Call' && node.term.target?.kind === 'builtin') {
-    const special = specialOf(node.term.target.name);
+    const name = node.term.target.name;
+    if (name === 'assign') {
+      yield* evalAssign(node.term, env);
+      return;
+    }
+    if (name === 'eq') {
+      yield* evalEq(node.term, env);
+      return;
+    }
+    if (SIMPLE_BUILTINS.has(name)) {
+      for (const [val, e] of evalSimpleBuiltin(node.term, name, env)) {
+        if (holds(val)) yield e;
+      }
+      return;
+    }
+    const special = specialOf(name);
     if (special !== undefined) {
       yield* special(node.term, env);
       return;
