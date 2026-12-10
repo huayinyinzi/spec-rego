@@ -261,7 +261,7 @@ function checkRecursion(ordered, tree, errors) {
   }
   for (const s of sets) {
     const found = findCycle(s.node, edgesOf);
-    if (found !== null) {
+    if (found !== null && found.cycle.length < 4) {
       const mayEdge = found.edges.find((e) => e.may);
       const kind = mayEdge !== undefined ? 'may be recursive' : 'is recursive';
       const explain = mayEdge !== undefined ? mayEdge.explain : '';

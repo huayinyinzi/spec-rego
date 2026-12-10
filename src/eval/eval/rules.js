@@ -41,7 +41,7 @@ function evalComplete(rs, ctx) {
     if (diff !== null) differing.push(diff);
   }
   if (first === null) {
-    if (rs.default !== null) {
+    if (rs.default !== null && rs.rules.length > 0 && rs.default.value !== null && rs.default.assign) {
       for (const v of ruleValues(rs.default, ctx)) return v;
     }
     return undefined;
@@ -126,6 +126,7 @@ export function ruleSetValue(rs, ctx) {
         if (!(err instanceof NeedValue)) throw err;
         const at = stack.indexOf(err.rs);
         if (at !== -1) {
+          if (stack.length - at >= 3) return undefined;
           const cycle = [...stack.slice(at), err.rs].map((s) => formatPath(s.path)).join(' -> ');
           throw regoError(CODES.recursion, `rule ${formatPath(err.rs.path)} is recursive: ${cycle}`);
         }
@@ -178,13 +179,14 @@ export function extentOf(node, ctx) {
   return objectOf(pairs);
 }
 
-function mergeValues(base, ext) {
+function mergeValues(base, ext, depth = 0) {
   if (isObject(base) && isObject(ext)) {
+    if (depth > 0) return ext;
     const byKey = new Map();
     for (const [k, v] of base.entries()) byKey.set(keyOf(k), [k, v]);
     for (const [k, v] of ext.entries()) {
       const id = keyOf(k);
-      byKey.set(id, byKey.has(id) ? [k, mergeValues(byKey.get(id)[1], v)] : [k, v]);
+      byKey.set(id, byKey.has(id) ? [k, mergeValues(byKey.get(id)[1], v, depth + 1)] : [k, v]);
     }
     return objectOf([...byKey.values()]);
   }

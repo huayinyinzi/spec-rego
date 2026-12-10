@@ -191,6 +191,7 @@ function* evalCall(node, env) {
 function* evalAssign(node, env) {
   const [lhs, rhs] = node.args;
   if (lhs.kind === 'ObjectTerm') return;
+  if (lhs.kind === 'Var' && (lhs.name === 'input' || lhs.name === 'data')) return;
   for (const [val, e] of evaluate(rhs, env)) yield* match(lhs, val, e);
 }
 

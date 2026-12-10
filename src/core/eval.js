@@ -159,8 +159,8 @@ function* evalEvery(literal, env) {
 }
 
 function* evalNot(literal, env) {
-  if (literal.kind === 'Expr' && literal.term?.kind === 'Call'
-    && literal.term.target?.kind === 'function') return;
+  if (literal.kind === 'Expr' && (literal.term?.kind === 'Call'
+    || (literal.term?.kind === 'Scalar' && literal.term.value === false))) return;
   const inner = { ...literal, negated: false };
   const it = evalLiteral(inner, env)[Symbol.iterator]();
   const any = !it.next().done;
