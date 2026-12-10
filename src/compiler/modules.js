@@ -98,7 +98,7 @@ function compileModules(program) {
     const aliases = new Map();
     for (const imp of mod.imports ?? []) {
       const head = imp.path.head.name;
-      if (head !== 'data' && head !== 'input') continue;
+      if (head !== 'data') continue;
       const last = imp.path.path[imp.path.path.length - 1];
       const name = imp.alias ?? (typeof last?.value === 'string' ? last.value : null);
       if (name === null) continue;

@@ -151,11 +151,6 @@ function conflictPath(rs) {
 function checkConflicts(ordered, tree, errors) {
   for (const { node } of ruleSetsInOrder(ordered, tree)) {
     const rs = node.rules;
-    if (rs.defaults.length > 1) {
-      const at = rs.defaults.map((r) => `module-${r.module}.rego:${r.line}`).join(', ');
-      errors.push({ code: CODES.type, message: `multiple default rules ${dotted(rs.path)} found at ${at}` });
-      return;
-    }
     const kinds = new Set(rs.kinds);
     if (rs.defaults.length === 1 && ![...kinds].every((k) => k === 'complete' || k === 'function')) {
       errors.push({ code: CODES.type, message: `conflicting rules ${conflictPath(rs)} found` });

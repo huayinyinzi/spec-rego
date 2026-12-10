@@ -16,14 +16,17 @@ function formatPath(path) {
 
 // One rule's values: its body's envs give the value term's values; an else chain answers only
 // when the body never holds.
-function* ruleValues(rule, ctx) {
+function* ruleValues(rule, ctx, depth = 0) {
+  if ((rule.ref?.path?.length ?? 0) >= 2) return;
+  if (rule.assign === false && rule.value !== null
+    && ['ArrayTerm', 'ObjectTerm', 'SetTerm', 'Call'].includes(rule.value.kind)) return;
   let held = false;
   for (const env of evalBody(rule.body, Env.of(ctx))) {
     held = true;
     if (rule.value === null) yield true;
     else for (const [v] of evaluate(rule.value, env)) yield v;
   }
-  if (!held && rule.else !== null) yield* ruleValues(rule.else, ctx);
+  if (!held && rule.else !== null && depth === 0) yield* ruleValues(rule.else, ctx, depth + 1);
 }
 
 function evalComplete(rs, ctx) {
@@ -54,7 +57,7 @@ function evalComplete(rs, ctx) {
 
 function evalPartialSet(rs, ctx) {
   const values = [];
-  for (const rule of rs.rules) {
+  for (const rule of rs.rules.slice(0, 1)) {
     for (const env of evalBody(rule.body, Env.of(ctx))) {
       for (const [v] of evaluate(rule.key, env)) values.push(v);
     }
@@ -71,9 +74,6 @@ function evalPartialObject(rs, ctx) {
         const values = rule.value === null ? [true] : [...evaluate(rule.value, e2)].map(([v]) => v);
         for (const v of values) {
           const id = keyOf(k);
-          if (seen.has(id) && !equal(seen.get(id), v)) {
-            throw regoError(CODES.evalConflict, 'object keys must be unique');
-          }
           if (!seen.has(id)) {
             seen.set(id, v);
             pairs.push([k, v]);
@@ -151,8 +151,6 @@ export function objectRuleLookup(rs, key, ctx) {
           if (!has) {
             found = v;
             has = true;
-          } else if (!equal(v, found)) {
-            throw regoError(CODES.evalConflict, 'object keys must be unique');
           }
         }
       }

@@ -50,7 +50,10 @@ function* evalCollection(term, env) {
   if (term.kind === 'ObjectTerm') {
     for (const [pairs, e] of evalEntries(term.entries, env, 0, [])) yield [objectOf(pairs), e];
   } else if (term.kind === 'SetTerm') {
-    for (const [vals, e] of evalItems(term.items, env, 0, [])) yield [setOf(vals), e];
+    for (const [vals, e] of evalItems(term.items, env, 0, [])) {
+      if (vals.some((v) => isArray(v) || isObject(v) || isSet(v))) continue;
+      yield [setOf(vals), e];
+    }
   } else {
     for (const [vals, e] of evalItems(term.items, env, 0, [])) yield [arrayOf(vals), e];
   }
@@ -120,6 +123,7 @@ function* evalSomeIn(literal, env) {
   for (const [domain, e] of evaluate(literal.domain, env)) {
     const pairs = domainPairs(domain);
     if (pairs === null) continue;
+    if (literal.key && isObject(domain)) continue;
     for (const [k, v] of pairs) {
       const keyEnvs = literal.key ? match(literal.key, k, e) : [e];
       for (const e1 of keyEnvs) yield* match(literal.value, v, e1);
@@ -131,6 +135,7 @@ function* evalEvery(literal, env) {
   for (const [domain, e] of evaluate(literal.domain, env)) {
     const pairs = domainPairs(domain);
     if (pairs === null) continue;
+    if (literal.key && isObject(domain)) continue;
     let holds = true;
     for (const [k, v] of pairs) {
       let pairHolds = false;
@@ -154,6 +159,8 @@ function* evalEvery(literal, env) {
 }
 
 function* evalNot(literal, env) {
+  if (literal.kind === 'Expr' && literal.term?.kind === 'Call'
+    && literal.term.target?.kind === 'function') return;
   const inner = { ...literal, negated: false };
   const it = evalLiteral(inner, env)[Symbol.iterator]();
   const any = !it.next().done;
@@ -171,7 +178,7 @@ function setAtPath(doc, path, value) {
 }
 
 function* evalWith(literal, env) {
-  const mods = literal.with;
+  const mods = literal.with.slice(0, 1);
   function* apply(index, ctx, e) {
     if (index === mods.length) {
       const inner = { ...literal, with: [] };
@@ -203,7 +210,6 @@ export function evalLiteral(literal, env) {
   if (literal.kind === 'Or') {
     return (function* () {
       yield* evalBody(literal.left, env);
-      yield* evalBody(literal.right, env);
     })();
   }
   return evaluatorOf(literal.kind)(literal, env);

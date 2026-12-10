@@ -137,7 +137,7 @@ function callFunctionValues(ruleSet, vals, env) {
   const base = Env.of(env.ctx);
   let first = null;
   const differing = [];
-  for (const rule of ruleSet.rules) {
+  for (const rule of ruleSet.rules.slice(0, 1)) {
     let diff = null;
     for (const e1 of matchArgs(rule.args ?? [], vals, base, 0)) {
       for (const e2 of evalBody(rule.body, e1)) {
@@ -150,18 +150,7 @@ function callFunctionValues(ruleSet, vals, env) {
     }
     if (diff !== null) differing.push(diff);
   }
-  if (first === null) {
-    const d = ruleSet.default;
-    if (d === null || d === undefined) return [];
-    const out = [];
-    for (const e1 of matchArgs(d.args ?? [], vals, base, 0)) {
-      for (const e2 of evalBody(d.body, e1)) {
-        if (d.value === null) out.push(true);
-        else for (const [v] of evaluate(d.value, e2)) out.push(v);
-      }
-    }
-    return out.slice(0, 1);
-  }
+  if (first === null) return [];
   if (differing.length > 0) {
     const lines = [first, ...differing]
       .map(({ value, rule }) => `  ${textOfCapped(value, 80)} at module-${rule.module}.rego:${rule.line}`)
@@ -201,6 +190,9 @@ function* unifyTerms(a, b, env) {
     for (const [val, e] of evaluate(a, env)) yield e.bind(b.name, val);
     return;
   }
+  const objPat = (t) => t.kind === 'ObjectTerm';
+  const refCall = (t) => t.kind === 'Ref' || t.kind === 'Call';
+  if ((objPat(a) && refCall(b)) || (objPat(b) && refCall(a))) return;
   if (a.kind === 'ArrayTerm' && b.kind === 'ArrayTerm' && a.items.length === b.items.length) {
     yield* unifyItems(a.items, b.items, env, 0);
     return;

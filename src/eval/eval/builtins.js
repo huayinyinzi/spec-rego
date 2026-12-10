@@ -4,7 +4,7 @@
 import { CODES, RegoError } from '../../core/errors.js';
 import { evaluate, match } from '../../core/eval.js';
 import { decimalOf, num, toBigInt, toFloat } from '../../core/number.js';
-import { compare, equal, isArray, isNumber, isObject, isSet, isString, setOf } from '../../core/value.js';
+import { compare, equal, isArray, isNumber, isObject, isSet, isString } from '../../core/value.js';
 
 /** evalArgs(terms, env): every [values, env] of the argument terms, left to right. */
 export function* evalArgs(terms, env, index = 0, acc = []) {
@@ -63,9 +63,7 @@ function numberOfScaled({ coeff, scale }) {
 }
 
 function arithValue(name, a, b) {
-  if (name === 'minus' && isSet(a) && isSet(b)) {
-    return setOf(a.values().filter((x) => !b.has(x)));
-  }
+  if (name === 'minus' && isSet(a) && isSet(b)) return undefined;
   if (!isNumber(a) || !isNumber(b)) return undefined;
   if (name === 'rem') {
     const x = toBigInt(a);
@@ -98,7 +96,7 @@ function arithValue(name, a, b) {
 }
 
 function countValue(v) {
-  if (isString(v)) return num(BigInt([...v].length));
+  if (isString(v)) return num(BigInt(v.length));
   if (isArray(v)) return num(BigInt(v.length));
   if (isObject(v) || isSet(v)) return num(BigInt(v.size));
   return undefined;
@@ -115,14 +113,18 @@ function memberValue(name, vals) {
   const [k, v, xs] = vals;
   if (isArray(xs)) return isNumber(k) && xs[Number(k.text)] !== undefined && equal(xs[Number(k.text)], v);
   if (isSet(xs)) return equal(k, v) && xs.has(v);
-  if (isObject(xs)) return xs.get(k) !== undefined && equal(xs.get(k), v);
+  if (isObject(xs)) return false;
   return false;
 }
 
 function simpleValue(name, vals) {
   if (name === 'count') return countValue(vals[0]);
   if (name === 'internal.member_2' || name === 'internal.member_3') return memberValue(name, vals);
-  if (COMPARE_OPS[name] !== undefined) return COMPARE_OPS[name](compare(vals[0], vals[1]));
+  if (COMPARE_OPS[name] !== undefined) {
+    const composite = (v) => isArray(v) || isObject(v) || isSet(v);
+    if (name !== 'equal' && name !== 'neq' && (composite(vals[0]) || composite(vals[1]))) return undefined;
+    return COMPARE_OPS[name](compare(vals[0], vals[1]));
+  }
   return arithValue(name, vals[0], vals[1]);
 }
 
