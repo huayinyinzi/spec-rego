@@ -114,6 +114,18 @@ function* walkRuleNode(node, base, path, idx, env) {
   if (ruleVal !== undefined) yield* walkWithStep(ruleVal, path, idx, env, valueStep);
 }
 
+// A variable segment over a merged or nested-package node iterates the base document only;
+// over a flat rule package it iterates the package document.
+function* walkUnboundNext(node, base, path, idx, env) {
+  const nested = [...node.children.values()].some((c) => c.rules === null && c.children.size > 0);
+  if (base !== undefined || nested) {
+    if (base !== undefined) yield* walkWithStep(base, path, idx, env, baseStep);
+    return;
+  }
+  const doc = extentOf(node, env.ctx);
+  if (doc !== undefined) yield* walkWithStep(doc, path, idx, env, valueStep);
+}
+
 export function* walkData(path, idx, node, base, env) {
   if (node !== undefined && idx === path.length && node.rules === null) {
     const doc = base !== undefined ? mergeDocs(base, node, env.ctx) : extentOf(node, env.ctx);
@@ -131,9 +143,13 @@ export function* walkData(path, idx, node, base, env) {
   }
   const atEnd = idx === path.length;
   const unboundNext = !atEnd && path[idx].kind === 'Var' && !env.isBound(path[idx].name);
-  if (atEnd || unboundNext) {
+  if (atEnd) {
     const doc = base !== undefined ? mergeDocs(base, node, env.ctx) : extentOf(node, env.ctx);
     if (doc !== undefined) yield* walkWithStep(doc, path, idx, env, valueStep);
+    return;
+  }
+  if (unboundNext) {
+    yield* walkUnboundNext(node, base, path, idx, env);
     return;
   }
   for (const [k, e] of evaluate(path[idx], env)) {

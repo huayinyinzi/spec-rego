@@ -186,12 +186,16 @@ function negatedSafety(term, produced, required, tree) {
 function bodySafety(body, initial, tree) {
   const produced = new Set(initial);
   const required = [];
+  const negatedRequired = [];
   for (const lit of body) {
     for (const m of lit.with ?? []) termSafety(m.value, produced, required, tree);
     if (lit.negated) {
       const innerRequired = [];
       if (lit.kind === 'Expr') negatedSafety(lit.term, produced, innerRequired, tree);
-      for (const v of innerRequired) required.push(v);
+      for (const v of innerRequired) {
+        required.push(v);
+        if (!produced.has(v)) negatedRequired.push(v);
+      }
       continue;
     }
     switch (lit.kind) {
@@ -222,7 +226,7 @@ function bodySafety(body, initial, tree) {
         break;
     }
   }
-  return { produced, required };
+  return { produced, required, negatedRequired };
 }
 
 function unsafeIn(required, produced, errors) {
@@ -237,11 +241,21 @@ function unsafeIn(required, produced, errors) {
   return false;
 }
 
+function negatedUnsafe(negatedRequired, errors) {
+  for (const name of negatedRequired) {
+    if (name.startsWith('$') || name === '_') continue;
+    errors.push({ code: CODES.unsafeVar, message: `var ${name} is unsafe` });
+    return true;
+  }
+  return false;
+}
+
 export function checkUnsafe(ordered, tree, query, errors) {
   const visitRule = (rule) => {
     const initial = [];
     if (rule.args) for (const a of rule.args) patternVars(a, initial);
-    const { produced, required } = bodySafety(rule.body, initial, tree);
+    const { produced, required, negatedRequired } = bodySafety(rule.body, initial, tree);
+    if (negatedUnsafe(negatedRequired, errors)) return true;
     const headRequired = [];
     for (const seg of rule.ref.path) {
       if (seg.kind === 'Var') headRequired.push(seg.name);
@@ -256,6 +270,7 @@ export function checkUnsafe(ordered, tree, query, errors) {
   for (const mod of ordered) {
     for (const rule of mod.rules) if (visitRule(rule)) return;
   }
-  const { produced, required } = bodySafety(query, [], tree);
+  const { produced, required, negatedRequired } = bodySafety(query, [], tree);
+  if (negatedUnsafe(negatedRequired, errors)) return;
   unsafeIn(required, produced, errors);
 }

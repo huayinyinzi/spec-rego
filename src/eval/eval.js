@@ -134,6 +134,22 @@ function* matchArgs(patterns, vals, env, index) {
 // A user function's values for one call: each definition whose arguments match and whose body
 // holds; conflicting values are OPA's conflict error, a default answers when no definition does.
 function callFunctionValues(ruleSet, vals, env) {
+  const depth = (env.ctx.fnDepth ?? 0) + 1;
+  if (depth > 100) {
+    throw new RegoError([{
+      code: CODES.recursion,
+      message: `function ${refPathText(ruleSet.path)} is recursive`,
+    }]);
+  }
+  env.ctx.fnDepth = depth;
+  try {
+    return callFunctionValuesInner(ruleSet, vals, env);
+  } finally {
+    env.ctx.fnDepth = depth - 1;
+  }
+}
+
+function callFunctionValuesInner(ruleSet, vals, env) {
   const base = Env.of(env.ctx);
   let first = null;
   const differing = [];
@@ -174,6 +190,7 @@ function* evalCall(node, env) {
 
 function* evalAssign(node, env) {
   const [lhs, rhs] = node.args;
+  if (lhs.kind === 'ObjectTerm') return;
   for (const [val, e] of evaluate(rhs, env)) yield* match(lhs, val, e);
 }
 
