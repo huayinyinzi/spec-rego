@@ -1,10 +1,12 @@
 // The simple builtins evaluated inside L005-eval: comparison, membership, count and exact
 // decimal arithmetic, each yielding [value, env] pairs like every evaluator.
 
+import { catalogueEntry } from '../../core/catalogue.js';
 import { CODES, RegoError } from '../../core/errors.js';
 import { evaluate, match } from '../../core/eval.js';
 import { decimalOf, num, toBigInt, toFloat } from '../../core/number.js';
-import { compare, equal, isArray, isNumber, isObject, isSet, isString } from '../../core/value.js';
+import { builtinOf } from '../../core/registry.js';
+import { compare, equal, holds, isArray, isNumber, isObject, isSet, isString } from '../../core/value.js';
 
 /** evalArgs(terms, env): every [values, env] of the argument terms, left to right. */
 export function* evalArgs(terms, env, index = 0, acc = []) {
@@ -141,8 +143,63 @@ export function* evalSimpleBuiltin(node, name, env) {
   }
 }
 
+function isBuiltinEvalError(err) {
+  return err instanceof RegoError && (err.code === CODES.evalType || err.code === CODES.evalBuiltin);
+}
+
+// A `builtin`-table implementation called once per tuple of argument values (DESIGN.md "Evaluation"): `fn` returns
+// the result, `relation` yields it; with one argument more than the catalogue's arity the last is an output the
+// result is matched against. A builtin error is set aside (or thrown when strict), any other error propagates.
+export function* evalRegisteredBuiltin(node, name, impl, env) {
+  const entry = catalogueEntry(name);
+  if (entry === undefined) return;
+  const hasOut = node.args.length === entry.arity + 1;
+  if (node.args.length !== entry.arity && !hasOut) return;
+  const inputTerms = hasOut ? node.args.slice(0, entry.arity) : node.args;
+  const outputTerm = hasOut ? node.args[entry.arity] : null;
+  for (const [vals, e] of evalArgs(inputTerms, env)) {
+    const bctx = { name, ctx: e.ctx };
+    try {
+      if (impl.fn !== undefined) {
+        const res = impl.fn(vals, bctx);
+        yield* emitResult(res, outputTerm, e);
+      } else {
+        for (const res of impl.relation(vals, bctx)) {
+          yield* emitResult(res, outputTerm, e);
+        }
+      }
+    } catch (err) {
+      if (isBuiltinEvalError(err)) {
+        e.ctx.builtinErrors.push(err);
+        if (e.ctx.strict) throw err;
+      } else {
+        throw err;
+      }
+    }
+  }
+}
+
 export const SIMPLE_BUILTINS = new Set([
   'equal', 'neq', 'gt', 'gte', 'lt', 'lte', 'plus', 'minus', 'mul', 'div', 'rem', 'count',
   'internal.member_2', 'internal.member_3',
 ]);
+
+// A simple builtin as a body expression: a leaf's `builtin`-table implementation runs first; a stub falls
+// back to the G01 simple builtin. Only envs whose call value holds are yielded.
+export function* evalSimpleBuiltinExpr(node, name, env) {
+  const impl = builtinOf(name);
+  if (impl !== undefined && catalogueEntry(name) !== undefined) {
+    try {
+      for (const [val, e] of evalRegisteredBuiltin(node.term, name, impl, env)) {
+        if (holds(val)) yield e;
+      }
+      return;
+    } catch (err) {
+      if (err?.code !== CODES.notImplemented) throw err;
+    }
+  }
+  for (const [val, e] of evalSimpleBuiltin(node.term, name, env)) {
+    if (holds(val)) yield e;
+  }
+}
 
