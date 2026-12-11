@@ -7,6 +7,7 @@
 import { Env } from '../../core/env.js';
 import { CODES, notImplemented, regoError } from '../../core/errors.js';
 import { evalBody, evaluate } from '../../core/eval.js';
+import { ruleOf } from '../../core/registry.js';
 import { refPathText, textOfCapped } from '../../core/text.js';
 import { equal, isObject, keyOf, objectOf, setOf } from '../../core/value.js';
 
@@ -93,6 +94,18 @@ class NeedValue {
 }
 
 function evalRuleSet(rs, ctx) {
+  // A landed leaf's `rule` entry for this kind answers first (DESIGN.md "Rule evaluators": value(ruleSet, ctx));
+  // a stub, or a leaf that throws not-implemented for this set, falls back to the G01 behaviour below, so the
+  // settled G01 submission answers exactly as before until its leaves land.
+  const entry = ruleOf(rs.kind);
+  const valueFn = typeof entry === 'function' ? entry : entry?.value;
+  if (typeof valueFn === 'function' && rs.kind !== 'function') {
+    try {
+      return valueFn(rs, ctx);
+    } catch (err) {
+      if (err?.code !== CODES.notImplemented) throw err;
+    }
+  }
   if (rs.kind === 'function') notImplemented('L011-functions');
   if (rs.kind === 'set') return evalPartialSet(rs, ctx);
   if (rs.kind === 'object') return evalPartialObject(rs, ctx);
@@ -141,6 +154,17 @@ export function ruleSetValue(rs, ctx) {
 
 /** The value of the object rule set `rs` at the one ground `key`, or undefined (DESIGN.md "Rules and documents"). */
 export function objectRuleLookup(rs, key, ctx) {
+  // A landed leaf's `lookup(ruleSet, key, ctx)` answers first (DESIGN.md "Rule evaluators"); a stub falls back
+  // to the G01 behaviour below, so a conflict on another key raises nothing here, as OPA.
+  const entry = ruleOf('object');
+  const lookupFn = entry !== undefined && typeof entry === 'object' ? entry.lookup : undefined;
+  if (typeof lookupFn === 'function') {
+    try {
+      return lookupFn(rs, key, ctx);
+    } catch (err) {
+      if (err?.code !== CODES.notImplemented) throw err;
+    }
+  }
   let found;
   let has = false;
   for (const rule of rs.rules) {

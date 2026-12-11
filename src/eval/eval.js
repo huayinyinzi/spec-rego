@@ -8,7 +8,7 @@ import { evalBody, evaluate, match } from '../core/eval.js';
 import { builtinOf, defineMatch, defineNode, specialOf } from '../core/registry.js';
 import { refPathText, textOfCapped } from '../core/text.js';
 import { equal, holds } from '../core/value.js';
-import { emitResult, evalArgs, evalSimpleBuiltin, SIMPLE_BUILTINS } from './eval/builtins.js';
+import { emitResult, evalArgs, evalRegisteredBuiltin, evalSimpleBuiltin, SIMPLE_BUILTINS } from './eval/builtins.js';
 import { dataAtGround, valueStep, walkData, walkWithStep } from './eval/lookup.js';
 
 /** dataAt(path, env): the value at the ground `data` path `path` (keys), rules evaluated, or undefined. */
@@ -57,17 +57,34 @@ function* evalRef(node, env) {
   }
 }
 
-function isBuiltinEvalError(err) {
-  return err instanceof RegoError && (err.code === CODES.evalType || err.code === CODES.evalBuiltin);
-}
-
 function* evalBuiltinCall(node, name, env) {
+  // A leaf's special (`assign`, `eq`, `internal.member_*`) runs first; a stub (not-implemented) falls back to
+  // the G01 inline below, so the settled G01 submission answers exactly as before until its leaves land.
   if (name === 'assign' || name === 'eq') {
+    const special = specialOf(name);
+    if (special !== undefined) {
+      try {
+        for (const e of special(node, env)) yield [true, e];
+        return;
+      } catch (err) {
+        if (err?.code !== CODES.notImplemented) throw err;
+      }
+    }
     const run = name === 'assign' ? evalAssign : evalEq;
     for (const e of run(node, env)) yield [true, e];
     return;
   }
   if (SIMPLE_BUILTINS.has(name)) {
+    // A leaf's builtin runs first; a stub falls back to the G01 simple builtin.
+    const impl = builtinOf(name);
+    if (impl !== undefined && catalogueEntry(name) !== undefined) {
+      try {
+        yield* evalRegisteredBuiltin(node, name, impl, env);
+        return;
+      } catch (err) {
+        if (err?.code !== CODES.notImplemented) throw err;
+      }
+    }
     yield* evalSimpleBuiltin(node, name, env);
     return;
   }
@@ -79,30 +96,7 @@ function* evalBuiltinCall(node, name, env) {
   const entry = catalogueEntry(name);
   const impl = builtinOf(name);
   if (entry === undefined || impl === undefined) return;
-  const hasOut = node.args.length === entry.arity + 1;
-  if (node.args.length !== entry.arity && !hasOut) return;
-  const inputTerms = hasOut ? node.args.slice(0, entry.arity) : node.args;
-  const outputTerm = hasOut ? node.args[entry.arity] : null;
-  for (const [vals, e] of evalArgs(inputTerms, env)) {
-    const bctx = { name, ctx: e.ctx };
-    try {
-      if (impl.fn !== undefined) {
-        const res = impl.fn(vals, bctx);
-        yield* emitResult(res, outputTerm, e);
-      } else {
-        for (const res of impl.relation(vals, bctx)) {
-          yield* emitResult(res, outputTerm, e);
-        }
-      }
-    } catch (err) {
-      if (isBuiltinEvalError(err)) {
-        e.ctx.builtinErrors.push(err);
-        if (e.ctx.strict) throw err;
-      } else {
-        throw err;
-      }
-    }
-  }
+  yield* evalRegisteredBuiltin(node, name, impl, env);
 }
 
 function* evalFunctionCall(node, path, env) {
@@ -244,15 +238,34 @@ function* evalEq(node, env) {
 function* evalExpr(node, env) {
   if (node.term.kind === 'Call' && node.term.target?.kind === 'builtin') {
     const name = node.term.target.name;
-    if (name === 'assign') {
-      yield* evalAssign(node.term, env);
-      return;
-    }
-    if (name === 'eq') {
-      yield* evalEq(node.term, env);
+    if (name === 'assign' || name === 'eq') {
+      // A leaf's special runs first; a stub falls back to the G01 inline below.
+      const special = specialOf(name);
+      if (special !== undefined) {
+        try {
+          yield* special(node.term, env);
+          return;
+        } catch (err) {
+          if (err?.code !== CODES.notImplemented) throw err;
+        }
+      }
+      if (name === 'assign') yield* evalAssign(node.term, env);
+      else yield* evalEq(node.term, env);
       return;
     }
     if (SIMPLE_BUILTINS.has(name)) {
+      // A leaf's builtin runs first; a stub falls back to the G01 simple builtin.
+      const impl = builtinOf(name);
+      if (impl !== undefined && catalogueEntry(name) !== undefined) {
+        try {
+          for (const [val, e] of evalRegisteredBuiltin(node.term, name, impl, env)) {
+            if (holds(val)) yield e;
+          }
+          return;
+        } catch (err) {
+          if (err?.code !== CODES.notImplemented) throw err;
+        }
+      }
       for (const [val, e] of evalSimpleBuiltin(node.term, name, env)) {
         if (holds(val)) yield e;
       }

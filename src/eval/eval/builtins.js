@@ -1,6 +1,7 @@
 // The simple builtins evaluated inside L005-eval: comparison, membership, count and exact
 // decimal arithmetic, each yielding [value, env] pairs like every evaluator.
 
+import { catalogueEntry } from '../core/catalogue.js';
 import { CODES, RegoError } from '../../core/errors.js';
 import { evaluate, match } from '../../core/eval.js';
 import { decimalOf, num, toBigInt, toFloat } from '../../core/number.js';
@@ -138,6 +139,42 @@ export function* evalSimpleBuiltin(node, name, env) {
     const value = simpleValue(name, vals);
     if (value === undefined) continue;
     yield* emitResult(value, outputTerm, e);
+  }
+}
+
+function isBuiltinEvalError(err) {
+  return err instanceof RegoError && (err.code === CODES.evalType || err.code === CODES.evalBuiltin);
+}
+
+// A `builtin`-table implementation called once per tuple of argument values (DESIGN.md "Evaluation"): `fn` returns
+// the result, `relation` yields it; with one argument more than the catalogue's arity the last is an output the
+// result is matched against. A builtin error is set aside (or thrown when strict), any other error propagates.
+export function* evalRegisteredBuiltin(node, name, impl, env) {
+  const entry = catalogueEntry(name);
+  if (entry === undefined) return;
+  const hasOut = node.args.length === entry.arity + 1;
+  if (node.args.length !== entry.arity && !hasOut) return;
+  const inputTerms = hasOut ? node.args.slice(0, entry.arity) : node.args;
+  const outputTerm = hasOut ? node.args[entry.arity] : null;
+  for (const [vals, e] of evalArgs(inputTerms, env)) {
+    const bctx = { name, ctx: e.ctx };
+    try {
+      if (impl.fn !== undefined) {
+        const res = impl.fn(vals, bctx);
+        yield* emitResult(res, outputTerm, e);
+      } else {
+        for (const res of impl.relation(vals, bctx)) {
+          yield* emitResult(res, outputTerm, e);
+        }
+      }
+    } catch (err) {
+      if (isBuiltinEvalError(err)) {
+        e.ctx.builtinErrors.push(err);
+        if (e.ctx.strict) throw err;
+      } else {
+        throw err;
+      }
+    }
   }
 }
 
