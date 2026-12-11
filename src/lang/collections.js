@@ -1,6 +1,9 @@
 // L014-collections: Array, object and set terms: `[…]`, `{k: v}`, `{a, b}`, `set()`, any value as a key, their
 // elements evaluated in OPA term order (DESIGN.md "Values", "The parser", "Where OPA v1.23.0 decides").
 
+import { walk } from '../core/ast-walk.js';
+import { afterStages } from '../core/compile.js';
+import { CODES, RegoError } from '../core/errors.js';
 import { evaluate } from '../core/eval.js';
 import { defineNode, defineSyntax, syntaxOf } from '../core/registry.js';
 import { arrayOf, compare, compareStrings, objectOf, setOf, typeName } from '../core/value.js';
@@ -180,10 +183,17 @@ function* evalSlots(terms, pending, values, env) {
   const slot = pickSlot(terms, pending, env);
   if (slot === -1) return;
   const rest = pending.filter((i) => i !== slot);
-  for (const [val, e] of evaluate(terms[slot], env)) {
-    const next = values.slice();
-    next[slot] = val;
-    yield* evalSlots(terms, rest, next, e);
+  try {
+    for (const [val, e] of evaluate(terms[slot], env)) {
+      const next = values.slice();
+      next[slot] = val;
+      yield* evalSlots(terms, rest, next, e);
+    }
+  } catch (err) {
+    // A builtin error inside a collection element makes the whole term undefined (OPA), unless strict.
+    if (!(err instanceof RegoError) || (err.code !== CODES.evalType && err.code !== CODES.evalBuiltin)) throw err;
+    env.ctx.builtinErrors.push(err);
+    if (env.ctx.strict) throw err;
   }
 }
 
@@ -220,3 +230,55 @@ defineSyntax('term', 'set()', parseEmptySet);
 defineNode('ArrayTerm', evalArray);
 defineNode('ObjectTerm', evalObject);
 defineNode('SetTerm', evalSet);
+
+function termText(t) {
+  if (t.kind === 'Scalar') {
+    if (typeof t.value === 'string') return JSON.stringify(t.value);
+    return isNumberText(t) ? t.value.text : String(t.value);
+  }
+  if (t.kind === 'Var') return t.name;
+  if (t.kind === 'ArrayTerm') return `[${t.items.map(termText).join(', ')}]`;
+  if (t.kind === 'SetTerm') {
+    if (t.items.length === 0) return 'set()';
+    return `{${[...t.items].sort(compareTerms).map(termText).join(', ')}}`;
+  }
+  if (t.kind === 'ObjectTerm') {
+    const entries = [...t.entries].sort((a, b) => compareTerms(a[0], b[0]));
+    return `{${entries.map(([k, v]) => `${termText(k)}: ${termText(v)}`).join(', ')}}`;
+  }
+  if (t.kind === 'Ref') {
+    let text = termText(t.head);
+    for (const seg of t.path) {
+      if (seg.kind === 'Scalar' && typeof seg.value === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(seg.value)) {
+        text += `.${seg.value}`;
+      } else {
+        text += `[${termText(seg)}]`;
+      }
+    }
+    return text;
+  }
+  return t.text ?? '';
+}
+
+function isNumberText(t) {
+  return t.value !== null && typeof t.value === 'object' && typeof t.value.text === 'string';
+}
+
+// A set cannot be a ref operand, nor a ref head with segments: OPA's type checker refuses the ref whole.
+afterStages((program) => {
+  const errors = [];
+  walk([...program.modules, ...(program.query ?? [])], (node) => {
+    if (node.kind !== 'Ref' || node.path.length === 0) return;
+    const seg = node.path[0];
+    const badObjectKey = (node.head.kind === 'ObjectTerm' || node.head.kind === 'ArrayTerm')
+      && node.path.some((s2, i) => s2.kind === 'SetTerm'
+        && node.path.slice(0, i).every((p2) => p2.kind === 'Scalar' && typeof p2.value === 'string'));
+    const badSetMember = node.head.kind === 'SetTerm'
+      && !node.head.items.some((item) => item.kind === seg.kind
+        && (seg.kind !== 'Scalar' || typeName(item.value) === typeName(seg.value)));
+    if (badObjectKey || badSetMember) {
+      errors.push({ code: CODES.type, message: `undefined ref: ${termText(node)}` });
+    }
+  });
+  if (errors.length > 0) throw new RegoError(errors);
+});
