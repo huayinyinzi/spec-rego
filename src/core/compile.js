@@ -28,6 +28,15 @@ export function afterStages(finish) {
   finishers.push(finish);
 }
 
+const afterStage = new Map();
+
+/** Registers a callback `fn(program)` to run right after compile stage `name`. */
+export function onAfterStage(name, fn) {
+  const list = afterStage.get(name);
+  if (list !== undefined) list.push(fn);
+  else afterStage.set(name, [fn]);
+}
+
 /** The program of the parsed `modules` (Module nodes, in the order given) and `query` (a body), compiled. */
 export function compileProgram(modules, query) {
   const program = { modules, query, tree: null };
@@ -39,12 +48,15 @@ export function compileProgram(modules, query) {
   }
   for (const name of STAGES) {
     const stage = stageOf(name);
-    if (stage === undefined) continue;
-    try {
-      stage(program);
-    } catch (error) {
-      if (!reviews.some((review) => review(name, error, program) === true)) throw error;
+    if (stage !== undefined) {
+      try {
+        stage(program);
+      } catch (error) {
+        if (!reviews.some((review) => review(name, error, program) === true)) throw error;
+      }
     }
+    const hooks = afterStage.get(name);
+    if (hooks !== undefined) for (const fn of hooks) fn(program);
   }
   for (const finish of finishers) finish(program);
   return program;
