@@ -1,6 +1,7 @@
 // L021-not: Negation (`not expr`, undefined as true) (DESIGN.md "Leaves", "The parser", "Evaluation").
 
-import { CODES, regoError } from '../core/errors.js';
+import { onStageError } from '../core/compile.js';
+import { CODES, RegoError, regoError } from '../core/errors.js';
 import { evalLiteral } from '../core/eval.js';
 import { defineNode, defineSyntax, syntaxOf } from '../core/registry.js';
 import { ASSIGN, INFIX, UNIFY } from '../core/syntax.js';
@@ -105,6 +106,11 @@ function* evalNot(literal, env) {
   let matched;
   try {
     matched = !it.next().done;
+  } catch (err) {
+    if (!(err instanceof RegoError) || (err.code !== CODES.evalType && err.code !== CODES.evalBuiltin)) throw err;
+    env.ctx.builtinErrors.push(err);
+    if (env.ctx.strict) throw err;
+    return;
   } finally {
     it.return?.();
   }
@@ -115,3 +121,14 @@ function* evalNot(literal, env) {
 
 defineSyntax('literal', 'not', parseNot);
 defineNode('Not', evalNot);
+
+// Wildcards are named _$<n> internally; OPA reports them as `_` in unsafe-variable errors.
+onStageError((name, error) => {
+  if (error instanceof RegoError && error.code === CODES.unsafeVar && /var _\$\d+ is unsafe/.test(error.message)) {
+    throw new RegoError(error.errors.map((e) => ({
+      code: e.code,
+      message: e.message.replace(/var _\$\d+ is unsafe/g, 'var _ is unsafe'),
+    })));
+  }
+  return false;
+});
