@@ -58,17 +58,31 @@ export const syntaxOf = (table, key) => read(table, key);
 /** Registers the evaluator of AST nodes of `kind`. */
 export const defineNode = (kind, evaluate) => define('node', kind, evaluate);
 
+const outerNodes = new Map();
+const outerCache = new Map();
+
 /** The evaluator of `kind`, or undefined. */
-export const nodeOf = (kind) => {
+export function nodeOf(kind) {
   const fn = read('node', kind);
-  if (kind === 'Ref' && fn !== undefined) {
-    const obj = read('rule', 'object');
-    if (obj !== null && typeof obj === 'object' && typeof obj.wrapRef === 'function') {
-      return obj.wrapRef(fn);
+  if (fn === undefined) return undefined;
+  let wrapped = fn;
+  const outer = outerNodes.get(kind);
+  if (outer !== undefined) {
+    const cached = outerCache.get(kind);
+    if (cached !== undefined && cached.fn === fn) wrapped = cached.wrapped;
+    else {
+      wrapped = outer(fn);
+      outerCache.set(kind, { fn, wrapped });
     }
   }
-  return fn;
-};
+  if (kind === 'Ref') {
+    const obj = read('rule', 'object');
+    if (obj !== null && typeof obj === 'object' && typeof obj.wrapRef === 'function') {
+      return obj.wrapRef(wrapped);
+    }
+  }
+  return wrapped;
+}
 
 /** Registers the matcher of terms of `kind` against a known value. */
 export const defineMatch = (kind, match) => define('match', kind, match);
@@ -129,4 +143,18 @@ export const stageOf = (name) => read('stage', name);
 /** Every entry of every table, as [table, key, entry], in table order then registration order. */
 export function registryEntries() {
   return TABLES.flatMap((t) => [...tables.get(t)].map(([key, entry]) => [t, key, entry]));
+}
+
+/** Registers an outermost wrapper for AST node `kind`, applied after any earlier wrappers. */
+export function wrapNodeOuter(kind, wrapper) {
+  const prev = outerNodes.get(kind);
+  outerNodes.set(kind, prev === undefined ? wrapper : (fn) => wrapper(prev(fn)));
+  outerCache.delete(kind);
+}
+
+/** Wraps an already-registered compile stage `name`. */
+export function wrapStage(name, wrapper) {
+  const prev = read('stage', name);
+  if (prev === undefined) throw new InternalError(`no registered stage ${name}`);
+  tables.get('stage').set(name, (program) => wrapper(program, prev));
 }
