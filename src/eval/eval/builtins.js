@@ -5,7 +5,8 @@ import { catalogueEntry } from '../../core/catalogue.js';
 import { CODES, RegoError } from '../../core/errors.js';
 import { evaluate, match } from '../../core/eval.js';
 import { decimalOf, num, toBigInt, toFloat } from '../../core/number.js';
-import { compare, equal, isArray, isNumber, isObject, isSet, isString } from '../../core/value.js';
+import { builtinOf } from '../../core/registry.js';
+import { compare, equal, holds, isArray, isNumber, isObject, isSet, isString } from '../../core/value.js';
 
 /** evalArgs(terms, env): every [values, env] of the argument terms, left to right. */
 export function* evalArgs(terms, env, index = 0, acc = []) {
@@ -182,4 +183,23 @@ export const SIMPLE_BUILTINS = new Set([
   'equal', 'neq', 'gt', 'gte', 'lt', 'lte', 'plus', 'minus', 'mul', 'div', 'rem', 'count',
   'internal.member_2', 'internal.member_3',
 ]);
+
+// A simple builtin as a body expression: a leaf's `builtin`-table implementation runs first; a stub falls
+// back to the G01 simple builtin. Only envs whose call value holds are yielded.
+export function* evalSimpleBuiltinExpr(node, name, env) {
+  const impl = builtinOf(name);
+  if (impl !== undefined && catalogueEntry(name) !== undefined) {
+    try {
+      for (const [val, e] of evalRegisteredBuiltin(node.term, name, impl, env)) {
+        if (holds(val)) yield e;
+      }
+      return;
+    } catch (err) {
+      if (err?.code !== CODES.notImplemented) throw err;
+    }
+  }
+  for (const [val, e] of evalSimpleBuiltin(node.term, name, env)) {
+    if (holds(val)) yield e;
+  }
+}
 

@@ -8,7 +8,7 @@ import { evalBody, evaluate, match } from '../core/eval.js';
 import { builtinOf, defineMatch, defineNode, specialOf } from '../core/registry.js';
 import { refPathText, textOfCapped } from '../core/text.js';
 import { equal, holds } from '../core/value.js';
-import { emitResult, evalArgs, evalRegisteredBuiltin, evalSimpleBuiltin, SIMPLE_BUILTINS } from './eval/builtins.js';
+import { emitResult, evalArgs, evalRegisteredBuiltin, evalSimpleBuiltin, evalSimpleBuiltinExpr, SIMPLE_BUILTINS } from './eval/builtins.js';
 import { dataAtGround, valueStep, walkData, walkWithStep } from './eval/lookup.js';
 
 /** dataAt(path, env): the value at the ground `data` path `path` (keys), rules evaluated, or undefined. */
@@ -235,40 +235,31 @@ function* evalEq(node, env) {
   yield* unifyTerms(node.args[0], node.args[1], env);
 }
 
+// An `assign`/`eq` call as a body expression: a leaf's special runs first; a stub falls back to the G01
+// inline below.
+function* evalAssignEqExpr(node, name, env) {
+  const special = specialOf(name);
+  if (special !== undefined) {
+    try {
+      yield* special(node.term, env);
+      return;
+    } catch (err) {
+      if (err?.code !== CODES.notImplemented) throw err;
+    }
+  }
+  if (name === 'assign') yield* evalAssign(node.term, env);
+  else yield* evalEq(node.term, env);
+}
+
 function* evalExpr(node, env) {
   if (node.term.kind === 'Call' && node.term.target?.kind === 'builtin') {
     const name = node.term.target.name;
     if (name === 'assign' || name === 'eq') {
-      // A leaf's special runs first; a stub falls back to the G01 inline below.
-      const special = specialOf(name);
-      if (special !== undefined) {
-        try {
-          yield* special(node.term, env);
-          return;
-        } catch (err) {
-          if (err?.code !== CODES.notImplemented) throw err;
-        }
-      }
-      if (name === 'assign') yield* evalAssign(node.term, env);
-      else yield* evalEq(node.term, env);
+      yield* evalAssignEqExpr(node, name, env);
       return;
     }
     if (SIMPLE_BUILTINS.has(name)) {
-      // A leaf's builtin runs first; a stub falls back to the G01 simple builtin.
-      const impl = builtinOf(name);
-      if (impl !== undefined && catalogueEntry(name) !== undefined) {
-        try {
-          for (const [val, e] of evalRegisteredBuiltin(node.term, name, impl, env)) {
-            if (holds(val)) yield e;
-          }
-          return;
-        } catch (err) {
-          if (err?.code !== CODES.notImplemented) throw err;
-        }
-      }
-      for (const [val, e] of evalSimpleBuiltin(node.term, name, env)) {
-        if (holds(val)) yield e;
-      }
+      yield* evalSimpleBuiltinExpr(node, name, env);
       return;
     }
     const special = specialOf(name);
