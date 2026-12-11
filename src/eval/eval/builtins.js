@@ -1,7 +1,7 @@
 // The simple builtins evaluated inside L005-eval: comparison, membership, count and exact
 // decimal arithmetic, each yielding [value, env] pairs like every evaluator.
 
-import { catalogueEntry } from '../core/catalogue.js';
+import { catalogueEntry } from '../../core/catalogue.js';
 import { CODES, RegoError } from '../../core/errors.js';
 import { evaluate, match } from '../../core/eval.js';
 import { decimalOf, num, toBigInt, toFloat } from '../../core/number.js';
