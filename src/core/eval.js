@@ -10,56 +10,17 @@
 //
 // A term's or a literal's evaluator is the registry's `node` entry for its kind; an evaluator is normally a generator,
 // and a consumer may stop early, so never rely on running to the end. An error OPA reports is a thrown RegoError.
-// Collection terms are evaluated here, in the core, as the values they build are core values.
 
 import { InternalError } from './errors.js';
 import { num } from './number.js';
 import { matchOf, nodeOf } from './registry.js';
-import { arrayOf, equal, isArray, isObject, isSet, objectOf, setOf } from './value.js';
+import { equal, isArray, isObject, isSet, objectOf } from './value.js';
 
 function evaluatorOf(kind) {
   const run = nodeOf(kind);
   if (run === undefined) throw new InternalError(`no evaluator for ${kind}`);
   return run;
 }
-
-function* evalItems(items, env, index, acc) {
-  if (index === items.length) {
-    yield [acc, env];
-    return;
-  }
-  for (const [val, e] of evaluate(items[index], env)) {
-    yield* evalItems(items, e, index + 1, [...acc, val]);
-  }
-}
-
-function* evalEntries(entries, env, index, acc) {
-  if (index === entries.length) {
-    yield [acc, env];
-    return;
-  }
-  const [keyTerm, valTerm] = entries[index];
-  for (const [k, e1] of evaluate(keyTerm, env)) {
-    for (const [v, e2] of evaluate(valTerm, e1)) {
-      yield* evalEntries(entries, e2, index + 1, [...acc, [k, v]]);
-    }
-  }
-}
-
-function* evalCollection(term, env) {
-  if (term.kind === 'ObjectTerm') {
-    for (const [pairs, e] of evalEntries(term.entries, env, 0, [])) yield [objectOf(pairs), e];
-  } else if (term.kind === 'SetTerm') {
-    for (const [vals, e] of evalItems(term.items, env, 0, [])) {
-      if (vals.some((v) => isArray(v) || isObject(v) || isSet(v))) continue;
-      yield [setOf(vals), e];
-    }
-  } else {
-    for (const [vals, e] of evalItems(term.items, env, 0, [])) yield [arrayOf(vals), e];
-  }
-}
-
-const COLLECTIONS = new Set(['ArrayTerm', 'ObjectTerm', 'SetTerm']);
 
 // Interception. A leaf that lands over this core takes the evaluation of a node kind over without touching the
 // files that hold it: intercept(table, kind, run) puts `run` in front of what evaluate ('node'), match ('match') or
@@ -82,7 +43,6 @@ function intercepted(table, kind, base, args) {
 }
 
 function evaluateNode(term, env) {
-  if (COLLECTIONS.has(term.kind)) return evalCollection(term, env);
   return evaluatorOf(term.kind)(term, env);
 }
 
