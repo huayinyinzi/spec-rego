@@ -231,7 +231,7 @@ function handleQueryRootSome(program) {
     if (lit.kind === 'Expr') scanRootUse(lit.term, rootLocals, used, lit.negated ? new Set() : bound);
   }
   for (const name of used) {
-    if (!bound.has(name)) throw regoError(CODES.unsafeVar, `var ${name} is unsafe`);
+    if (!bound.has(name)) throw regoError(CODES.unsafeVar, `var ${name === 'data' ? '_' : name} is unsafe`);
   }
 }
 function scanSomeRefInTerm(term) {
