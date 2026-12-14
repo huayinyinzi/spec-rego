@@ -5,6 +5,7 @@
 // RegoError holding all it found, in OPA's order, and the stages after it never run, as OPA's compiler stops at the
 // first stage that fails.
 
+import { CODES, RegoError } from './errors.js';
 import { ruleOf, STAGES, stageOf } from './registry.js';
 
 export { STAGES };
@@ -37,15 +38,32 @@ export function compileProgram(modules, query) {
   if (complete !== null && typeof complete === 'object' && typeof complete.prepare === 'function') {
     complete.prepare(program);
   }
+  let pendingUndefinedRef = null;
   for (const name of STAGES) {
     const stage = stageOf(name);
     if (stage === undefined) continue;
     try {
       stage(program);
-    } catch (error) {
-      if (!reviews.some((review) => review(name, error, program) === true)) throw error;
+    } catch (err) {
+      if (reviews.some((review) => review(name, err, program) === true)) {
+        // A review excused this stage's error; move on to the next stage.
+      } else {
+      // L033-recursion re-reports cycles of any length in OPA's order; the modules stage's
+      // partial (<4-node) recursion check must not pre-empt it with a different cycle.
+      const isRecursion = err instanceof RegoError && err.errors.length > 0
+        && err.errors.every((e) => e.code === CODES.recursion);
+      const isUndefinedRef = err instanceof RegoError && err.errors.length > 0
+        && err.errors.every((e) => e.code === CODES.type
+          && e.message.startsWith('undefined ref: '));
+      const suppressed = name === 'modules' && stageOf('recursion') !== undefined
+        && (isRecursion || isUndefinedRef);
+        if (!suppressed) throw err;
+        if (isUndefinedRef) pendingUndefinedRef = err;
+      }
     }
-  }
+    // OPA reports recursion before undefined refs; a stashed undefined-ref error from the
+    // modules stage rethrows once the recursion stage has had its say.
+    if (name === 'recursion' && pendingUndefinedRef !== null) throw pendingUndefinedRef;  }
   for (const finish of finishers) finish(program);
   return program;
 }
