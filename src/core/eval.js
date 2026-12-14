@@ -67,16 +67,19 @@ const COLLECTIONS = new Set(['ArrayTerm', 'ObjectTerm', 'SetTerm']);
 // of `kind`. `run` gets the same arguments and, last, `next`: a function of no argument that gives what the
 // evaluation before it gives. Several registrations of one kind chain, the latest asked first.
 const intercepts = new Map();
+const frontIntercepts = new Map();
 
 /** Registers `run(node, env, next)` (`run(term, value, env, next)` for 'match') in front of the evaluation of `kind`. */
-export function intercept(table, kind, run) {
+export function intercept(table, kind, run, front = false) {
   const key = `${table}:${kind}`;
-  intercepts.set(key, [...(intercepts.get(key) ?? []), run]);
+  if (front) frontIntercepts.set(key, [...(frontIntercepts.get(key) ?? []), run]);
+  else intercepts.set(key, [...(intercepts.get(key) ?? []), run]);
 }
 
 function intercepted(table, kind, base, args) {
-  const chain = intercepts.get(`${table}:${kind}`);
-  if (chain === undefined) return base(...args);
+  const key = `${table}:${kind}`;
+  const chain = [...(intercepts.get(key) ?? []), ...(frontIntercepts.get(key) ?? [])];
+  if (chain.length === 0) return base(...args);
   const from = (i) => (i < 0 ? base(...args) : chain[i](...args, () => from(i - 1)));
   return from(chain.length - 1);
 }

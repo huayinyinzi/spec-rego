@@ -78,6 +78,14 @@ export const nodeOf = (kind) => {
   return fn;
 };
 
+/** Chains a new evaluator around the registered AST node evaluator for `kind`. */
+export function chainNode(kind, factory) {
+  const prev = read('node', kind);
+  const next = factory(prev);
+  if (typeof next !== 'function') throw new InternalError(`node ${kind}: not a function`);
+  tables.get('node').set(kind, next);
+}
+
 /** Registers the matcher of terms of `kind` against a known value. */
 export const defineMatch = (kind, match) => define('match', kind, match);
 
