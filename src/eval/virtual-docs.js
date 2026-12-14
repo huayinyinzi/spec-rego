@@ -25,7 +25,8 @@ defineHook('extent', extentHook);
 chainNode('Ref', (prev) => {
   baseRef = prev;
   return function* evalVirtualRef(node, env) {
-    if (node.head.kind !== 'Var' || node.head.name !== 'data' || env.lookup('data') !== undefined) {
+    if (node.head.kind !== 'Var' || node.head.name !== 'data' || env.lookup('data') !== undefined
+      || env.ctx.overrides?.withData !== undefined) {
       yield* prev(node, env);
       return;
     }
@@ -43,7 +44,8 @@ chainNode('Ref', (prev) => {
 // Later leaves intercept Ref evaluation in front of the node evaluator and some never call next, so the
 // variable-segment walk registers at the very front; ground refs fall through to the usual chain.
 intercept('node', 'Ref', (node, env, next) => {
-  if (node.head.kind !== 'Var' || node.head.name !== 'data' || env.lookup('data') !== undefined) return next();
+  if (node.head.kind !== 'Var' || node.head.name !== 'data' || env.lookup('data') !== undefined
+    || env.ctx.overrides?.withData !== undefined) return next();
   if (isGroundPath(node.path)) return next();
   return walkDataRef(node.path, 0, env.ctx.program.tree, env.ctx.data, env, baseRef);
 }, true);
