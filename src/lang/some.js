@@ -28,12 +28,12 @@ function handoffSomeIn(p, tok, first, second) {
 function parseSome(p, tok) {
   if (p.at('.') && p.adjacent()) p.fail('unexpected some keyword');
   const first = p.parseTerm(IN_POWER + 1);
-  if (p.accept('in')) return handoffSomeIn(p, tok, null, first);
+  if (p.at('in')) return handoffSomeIn(p, tok, null, first);
   if (p.at(',')) {
     const mark = p.mark();
     p.next();
     const second = p.parseTerm(IN_POWER + 1);
-    if (p.accept('in')) return handoffSomeIn(p, tok, first, second);
+    if (p.at('in')) return handoffSomeIn(p, tok, first, second);
     p.reset(mark);
   }
   const vars = [asDeclaredVar(p, first)];
